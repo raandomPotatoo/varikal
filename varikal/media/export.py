@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from math import ceil, floor
@@ -121,6 +122,14 @@ def caption_area(project: Project, painter: CaptionPainter, w: int, h: int) -> t
     return x, y, max(2, x2 - x), max(2, y2 - y)
 
 
+@contextmanager
+def _removed_after(path: Path):
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, cancelled=lambda: False) -> str:
     info = probe(project.video)
     if not info.has_video:
@@ -136,12 +145,13 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
     ox, oy, ow, oh = caption_area(project, painter, w, h)
     over_fmt, strip_fmt, enc_fmt = _FORMATS.get(info.pix_fmt, _FORMATS["yuv420p"])
 
-    with tempfile.TemporaryDirectory(prefix="varikal-") as tmp:
+    sound_part = out.with_name(out.stem + ".part.wav")
+    with tempfile.TemporaryDirectory(prefix="varikal-") as tmp, _removed_after(sound_part):
         inputs = ["-i", project.video]
         changed_sound = info.has_audio and not project.fx.is_neutral()
         if changed_sound:
             progress(0.0, "Rendering the audio")
-            wav = os.path.join(tmp, "sound.wav")
+            wav = str(sound_part)       # beside the video: ffmpeg may not see the temp folder
             sf.write(wav, effects.render(audio.load(project.video), project.fx).T, audio.RATE, subtype="FLOAT")
             inputs += ["-i", wav]
         strip = 2 if changed_sound else 1

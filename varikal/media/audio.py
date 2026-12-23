@@ -9,7 +9,7 @@ import numpy as np
 import soundfile as sf
 
 from ..core.paths import cache_dir_for
-from .ffmpeg import run
+from .ffmpeg import pipe
 from .probe import MediaError
 
 RATE = 48_000
@@ -23,11 +23,11 @@ def extract(media: str | Path, rate: int = RATE, channels: int = 2) -> Path:
     if out.exists():
         return out
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.part.wav")
-    r = run(["-i", str(media), "-vn", "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
-             "-ac", str(channels), "-ar", str(rate), "-c:a", "pcm_f32le", str(tmp)])
-    if r.returncode or not tmp.exists():
-        tmp.unlink(missing_ok=True)
-        raise MediaError(f"Could not read the audio in {Path(media).name}.\n{r.stderr[-400:]}")
+    code, data, why = pipe(["-i", str(media), "-vn", "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
+                            "-ac", str(channels), "-ar", str(rate), "-c:a", "pcm_f32le", "-f", "f32le"])
+    if code or not data:
+        raise MediaError(f"Could not read the audio in {Path(media).name}.\n{why[-400:]}")
+    sf.write(tmp, np.frombuffer(data, "<f4").reshape(-1, channels), rate, subtype="FLOAT")
     os.replace(tmp, out)
     return out
 

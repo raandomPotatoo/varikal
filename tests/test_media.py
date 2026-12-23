@@ -178,3 +178,30 @@ def test_fill_follows_the_voice():
     c = project("").cues[0]
     s = frame_state(c, Style(), 1.3)
     assert [w.fill for w in s.words] == [1.0, 0.5, 0.0]
+
+
+def test_ffmpeg_is_never_pointed_at_private_folders(app, make_video, tmp_path, monkeypatch):
+    """Microsoft Store Python hides its AppData and temp files from other programs."""
+    import tempfile
+
+    src = make_video()
+    hidden = tmp_path / "AppData"
+    (hidden / "Temp").mkdir(parents=True)
+    monkeypatch.setenv("VARIKAL_HOME", str(hidden / "Varikal"))
+    monkeypatch.setattr(tempfile, "tempdir", str(hidden / "Temp"))
+    asked, real = [], subprocess.Popen
+
+    def watch(cmd, *a, **k):
+        asked.append(cmd)
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "Popen", watch)
+    for rate, channels in ((16000, 1), (44100, 2), (48000, 2)):
+        got = audio.load(src, rate, channels)
+        assert got.shape[-1] == pytest.approx(3 * rate, rel=0.03) and np.abs(got).max() > 0.05
+    p = project(src)
+    p.fx = AudioFx(pitch=2)
+    folder = tmp_path / "Saved Videos"
+    export(p, ExportOptions(str(folder / "o.mp4"), "instagram"))
+    assert len(asked) >= 4
+    assert not [c for c in asked if any(str(hidden) in str(part) for part in c)]
+    assert [f.name for f in folder.iterdir()] == ["o.mp4"]
