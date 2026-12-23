@@ -1,0 +1,163 @@
+"""Decode video frames for the preview and thumbnails for the timeline."""
+
+from __future__ import annotations
+
+import threading
+
+import av
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QImage, QTransform
+
+from .probe import MediaInfo
+
+_MATRIX = {"bt709": "ITU709", "bt601": "ITU601", "bt2020": "BT2020"}
+
+
+def to_qimage(frame: av.VideoFrame, info: MediaInfo, long_side: int) -> QImage:
+    scale = min(1.0, long_side / max(frame.width, frame.height))
+    w, h = max(2, round(frame.width * scale)), max(2, round(frame.height * scale))
+    # 32-bit rows need no padding, so the buffer maps straight onto a QImage.
+    small = frame.reformat(width=w, height=h, format="bgra", src_colorspace=_MATRIX[info.matrix],
+                           src_color_range="JPEG" if info.full_range else "MPEG",
+                           dst_color_range="JPEG")
+    arr = small.to_ndarray()
+    img = QImage(arr.tobytes(), w, h, w * 4, QImage.Format.Format_RGB32).copy()
+    if info.rotation:
+        img = img.transformed(QTransform().rotate(-info.rotation))
+    return img
+
+
+class FrameReader:
+    """Random and sequential access to frames by time."""
+
+    def __init__(self, info: MediaInfo, long_side: int, threads: bool = True):
+        self.info, self.long_side = info, long_side
+        self._c = av.open(info.path)
+        self._s = self._c.streams.video[0]
+        if threads:
+            self._s.codec_context.thread_type = "AUTO"
+        self._zero = (self._c.start_time or 0) / av.time_base
+        self._frames = None
+        self._current: av.VideoFrame | None = None
+        self._next: av.VideoFrame | None = None
+
+    def close(self):
+        self._frames = None
+        self._c.close()
+
+    def _time(self, f) -> float:
+        return float(f.time or 0) - self._zero
+
+    def _seek(self, t: float):
+        ts = int(max(0.0, t + self._zero) / self._s.time_base)
+        self._c.seek(ts, stream=self._s, backward=True)
+        self._frames = self._c.decode(self._s)
+        self._current, self._next = None, next(self._frames, None)
+
+    def frame_at(self, t: float, abandon=lambda: False) -> av.VideoFrame | None:
+        """The frame on screen at ``t``. Stops early once ``abandon()`` is true."""
+        half = 0.25 / max(1.0, self.info.fps)
+        t += half
+        behind = self._current is not None and t < self._time(self._current)
+        ahead = self._current is not None and t > self._time(self._current) + 1.5
+        if self._frames is None or self._current is None or behind or ahead:
+            self._seek(t)
+        while self._next is not None and (self._current is None or self._time(self._next) <= t):
+            self._current, self._next = self._next, next(self._frames, None)
+            if abandon():
+                break
+        return self._current
+
+    def image_at(self, t: float, abandon=lambda: False) -> QImage | None:
+        f = self.frame_at(t, abandon)
+        return to_qimage(f, self.info, self.long_side) if f is not None else None
+
+
+class PreviewReader(QThread):
+    """Serves the newest requested frame, skipping requests it is too late for."""
+
+    ready = Signal(QImage, float)
+    failed = Signal(str)
+
+    def __init__(self, info: MediaInfo, long_side: int = 1280, parent=None):
+        super().__init__(parent)
+        self.info, self.long_side = info, long_side
+        self._cond = threading.Condition()
+        self._want: float | None = None
+        self._stop = False
+
+    def request(self, t: float):
+        with self._cond:
+            self._want = t
+            self._cond.notify()
+
+    def stop(self):
+        with self._cond:
+            self._stop = True
+            self._cond.notify()
+        self.wait()
+
+    def run(self):
+        try:
+            reader = FrameReader(self.info, self.long_side)
+        except Exception as e:
+            self.failed.emit(str(e))
+            return
+        last = None
+        while True:
+            with self._cond:
+                while self._want is None and not self._stop:
+                    self._cond.wait()
+                if self._stop:
+                    break
+                t, self._want = self._want, None
+            try:
+                # While scrubbing, show something as soon as a newer jump arrives.
+                frame = reader.frame_at(t, lambda: self._stop or (
+                    self._want is not None and abs(self._want - t) > 0.25))
+                if frame is not None and frame.pts != last:
+                    last = frame.pts
+                    self.ready.emit(to_qimage(frame, self.info, self.long_side), t)
+            except Exception as e:  # a damaged frame should not end the preview
+                last = None
+                reader._frames = None
+                self.failed.emit(str(e))
+        reader.close()
+
+
+class ThumbnailMaker(QThread):
+    """Fills in timeline thumbnails, coarse first so the strip appears quickly."""
+
+    ready = Signal(int, QImage)
+
+    def __init__(self, info: MediaInfo, count: int, height: int = 96, parent=None):
+        super().__init__(parent)
+        self.info, self.count, self.height = info, count, height
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+        self.wait()
+
+    def run(self):
+        aspect = max(self.info.width, self.info.height) / max(1, self.info.height)
+        try:
+            reader = FrameReader(self.info, round(self.height * aspect), threads=False)
+        except Exception:
+            return
+        done = set()
+        for step in (8, 4, 2, 1):
+            for i in range(0, self.count, step):
+                if self._stop:
+                    reader.close()
+                    return
+                if i in done:
+                    continue
+                done.add(i)
+                try:
+                    img = reader.image_at((i + 0.5) * self.info.duration / self.count)
+                except Exception:
+                    continue
+                if img is not None:
+                    self.ready.emit(i, img)
+        reader.close()

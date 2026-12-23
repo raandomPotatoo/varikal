@@ -1,0 +1,9 @@
+# Speech tools: listening, timing lyrics, training
+torch>=2.4
+torchaudio>=2.4
+faster-whisper>=1.2,<2
+transformers>=4.56,<6
+peft>=0.17
+demucs>=4.1,<5
+# faster-whisper needs CUDA 12's cuBLAS even when PyTorch ships CUDA 13
+nvidia-cublas-cu12>=12.6,<13; sys_platform != "darwin" and platform_machine != "aarch64"

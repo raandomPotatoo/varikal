@@ -1,0 +1,4 @@
+# Windows needs these line endings, so git must not change them
+*.bat -text
+*.sh text eol=lf
+*.ttf binary

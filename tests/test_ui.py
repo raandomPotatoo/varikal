@@ -1,0 +1,310 @@
+import json
+import time
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMessageBox
+
+from varikal.core.model import AudioFx, Cue, Project, Word
+from varikal.media.audio import RATE
+
+
+@pytest.fixture
+def window(app, make_video, tmp_path, monkeypatch):
+    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path / "cfg"))
+    from varikal.app import create_app
+    create_app([])
+    from varikal.ui.main_window import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w = MainWindow()
+    w.resize(1400, 900)
+    w.show()
+    w.new_project(str(make_video("song.mp4", secs=6)))
+    wait(lambda: len(w.timeline.view.peaks) > 1 and not w.preview.image.isNull())
+    yield w
+    w.close()
+
+
+def wait(ok, secs=15):
+    end = time.time() + secs
+    while not ok():
+        assert time.time() < end, "timed out"
+        QTest.qWait(10)
+
+
+def fill(w):
+    rows = [("njan", "ഞാൻ", 0.5, 0.9), ("ninne", "നിന്നെ", 0.9, 1.5)], [("kandu", "കണ്ടു", 2.0, 2.6), ("mazha", "മഴ", 2.6, 3.2)]
+    w._use_cues([Cue.from_words([Word(t, a, b, n) for t, n, a, b in r]) for r in rows], "Listen", False)
+    return w.doc.project.cues
+
+
+def drag(view, start: QPointF, dx: float):
+    a, b = start.toPoint(), (start + QPointF(dx, 0)).toPoint()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=a)
+    for k in (0.3, 0.7, 1.0):
+        QTest.mouseMove(view, QPoint(round(a.x() + (b.x() - a.x()) * k), a.y()))
+        QTest.qWait(5)
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=b)
+
+
+def at(view, t, track):
+    return QPointF(view.x(t), view.tracks()[track].center().y())
+
+
+def test_drag_trim_snap_and_undo(window):
+    a, b = fill(window)
+    v = window.timeline.view
+    v.snap = False
+    drag(v, at(v, 2.3, "Captions"), 0.5 * v.pps)
+    assert b.start == pytest.approx(2.5, abs=0.02) and b.words[1].start == pytest.approx(3.1, abs=0.02)
+    drag(v, at(v, b.start + 0.3, "Captions"), -5 * v.pps)             # cannot pass its neighbour
+    assert b.start == pytest.approx(a.end, abs=0.001)
+    window.doc.undo()
+    window.doc.undo()
+    a, b = window.doc.project.cues
+    assert b.start == 2.0
+    drag(v, at(v, a.words[0].end, "Words"), 0.2 * v.pps)               # shared word edge moves both
+    assert a.words[0].end == a.words[1].start == pytest.approx(1.1, abs=0.02)
+    window.doc.redo()                                                  # a new edit clears redo
+    assert a.words[0].end == pytest.approx(1.1, abs=0.02)
+    v.snap = True
+    window.player.seek(1.8)
+    edge = QPointF(v.x(b.start) + 1, v.tracks()["Captions"].center().y())
+    drag(v, edge, -0.2 * v.pps + 3)
+    assert b.start == pytest.approx(1.8, abs=0.001)
+
+
+def test_zoom_keeps_the_moment_under_the_cursor(window):
+    v = window.timeline.view
+    before = v.time(700)
+    v.set_scale(v.pps * 3, 700)
+    assert v.time(700) == pytest.approx(before, abs=0.01)
+    window.timeline.bar.setValue(1000)
+    assert v.left == pytest.approx(1.0, abs=0.01)
+
+
+def test_correcting_words_teaches_spelling_and_undo_restores(window):
+    a, _ = fill(window)
+    window.doc.set_text(a.id, "njaan ninne")
+    assert a.edited and a.words[0].start == 0.5
+    assert json.loads(window.doc.learner.path.read_text("utf-8"))["words"] == {"ഞാൻ": "njaan"}
+    window.doc.undo()
+    assert window.doc.project.cues[0].text == "njan ninne"
+
+
+def test_inline_edit_with_line_break(window):
+    a, _ = fill(window)
+    window.lyrics.model_view.setData(window.lyrics.model_view.index(0), "njan / ninne")
+    assert a.text == "njan\nninne"
+
+
+def test_text_editor_changes_come_back(window):
+    a, _ = fill(window)
+    window.doc.select([a.id])
+    window.doc.style_scope = "selected"
+    window.doc.set_style({"font": "Anton"})
+    window.doc.save()
+    path = window.doc.project.lyrics_path
+    path.write_text(path.read_text("utf-8").replace("ninne", "ninneyum"), "utf-8")
+    wait(lambda: "ninneyum" in window.doc.project.cues[0].text)
+    assert window.doc.project.cues[0].style == {"font": "Anton"} and window.doc.project.cues[0].edited
+    good = window.doc.project.cues[0].text
+    window.doc.save()
+    path.write_text("[broken", "utf-8")
+    wait(lambda: "Line 1" in window.toast.text())
+    assert window.doc.project.cues[0].text == good
+
+
+def test_project_reopens_as_it_was(window):
+    fill(window)
+    window.doc.set_fx({"reverb": 0.3})
+    window.doc.set_style({"y": 0.3})
+    path = window.doc.project.path
+    window.doc.save()
+    was = window.doc.project
+    window.open_project(path)
+    assert window.doc.project == was and window.doc.project is not was
+
+
+def test_split_join_delete_add(window):
+    a, b = fill(window)
+    window.player.seek(0.95)
+    window.split()
+    assert [c.text for c in window.doc.project.cues] == ["njan", "ninne", "kandu mazha"]
+    window.doc.select([c.id for c in window.doc.project.cues[:2]])
+    window.merge()
+    assert [c.text for c in window.doc.project.cues] == ["njan ninne", "kandu mazha"]
+    window.delete()
+    assert len(window.doc.project.cues) == 1
+    window.player.seek(4)
+    window.doc.add_cue(4, 6)
+    assert window.doc.project.cues[-1].start == 4
+    assert window.doc.add_cue(4.5, 6) == "" or window.doc.project.cues[-1].start >= 5.9
+
+
+def test_dragging_the_caption_moves_it_as_one_undo_step(window):
+    a, _ = fill(window)
+    window.player.seek(0.7)
+    pv = window.preview
+    start = pv._block(a).center()
+    n = len(window.doc._undo)
+    QTest.mousePress(pv, Qt.MouseButton.LeftButton, pos=start.toPoint())
+    for dy in (-40, -80, -120):
+        QTest.mouseMove(pv, (start + QPointF(0, dy)).toPoint())
+        QTest.qWait(400)
+    QTest.mouseRelease(pv, Qt.MouseButton.LeftButton)
+    assert window.doc.project.style.y == pytest.approx(0.58 - 120 / pv.frame_rect().height(), abs=0.02)
+    assert len(window.doc._undo) == n + 1
+    window.doc.undo()
+    assert window.doc.project.style.y == 0.58
+
+
+def test_browsing_fonts_previews_and_escape_restores(window):
+    box = window.inspector.font_box
+    n = len(window.doc._undo)
+    box.showPopup()
+    box.highlighted.emit(box.findText("Anton"))
+    assert window.doc.project.style.font == "Anton"
+    box.hidePopup()
+    QTest.qWait(30)
+    assert window.doc.project.style.font == "Poppins" and len(window.doc._undo) <= n + 1
+
+
+def test_every_control_updates_the_style(window):
+    ins = window.inspector
+    ins._style["size"].slider.setValue(120)
+    ins._style["karaoke"]._buttons["box"].click()
+    ins._style["x"].spin.setValue(25)
+    s = window.doc.project.style
+    assert (s.size, s.karaoke, s.x) == (12, "box", 0.25)
+    from varikal.ui.presets import PRESETS
+    for name in PRESETS:
+        ins._apply_preset(name)
+        window.grab()
+    assert window.doc.project.style.x == 0.25       # looks do not move captions
+
+
+def test_tap_sync(window):
+    a, b = fill(window)
+    window.tapsync.start()
+    clock = {"t": 1.0}
+    window.player.position = lambda: clock["t"]
+    for t in (1.08, 1.58, 3.08, 3.58):
+        clock["t"] = t
+        QTest.keyClick(window, Qt.Key.Key_Space)
+    del window.player.position
+    assert not window.tapsync.active
+    assert [round(w.start, 2) for c in window.doc.project.cues for w in c.words] == [1.0, 1.5, 3.0, 3.5]
+    for c in window.doc.project.cues:
+        assert c.start <= c.words[0].start and c.words[-1].end <= c.end + 1e-6
+    window.doc.undo()
+    assert window.doc.project.cues[0].start == 0.5
+
+
+def test_offline_alignment_job_still_gives_usable_captions(window, monkeypatch, tmp_path):
+    """No models and no network: the real worker falls back and says so."""
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.setenv(k, "http://127.0.0.1:9")
+    for k in ("TORCH_HOME", "HF_HOME"):
+        monkeypatch.setenv(k, str(tmp_path / k))
+    window.lyrics.text.setPlainText("ഞാൻ നിന്നെ കണ്ടു\nmazha peythu")
+    window.align()
+    assert window.job_panel.isVisible() and not window.actions_["export"].isEnabled()
+    wait(lambda: window.job is None, 90)
+    assert [c.text for c in window.doc.project.cues] == ["njan ninne kandu", "mazha peythu"]
+    assert window.doc.project.cues[0].words[0].native == "ഞാൻ"
+    assert "rough guess" in window.toast.text()
+
+
+def test_stopping_a_job(window):
+    window.lyrics.text.setPlainText("one two")
+    window.align()
+    window.job.stop()
+    wait(lambda: window.job is None)
+    assert window.toast.text() == "Stopped." and window.doc.project.cues == []
+
+
+def test_video_follows_seeking(window):
+    before = window.preview.image.copy()
+    window.player.seek(4.0)
+    wait(lambda: window.preview.image != before)
+
+
+class _Clock:
+    currentTime, outputBufferDacTime = 0.0, 0.0
+
+
+def test_player_streams_the_edited_sound_without_gaps(app):
+    from varikal.media import effects
+    from varikal.media.player import Player
+    tone = np.sin(np.arange(RATE * 3) * 2 * np.pi * 330 / RATE).astype(np.float32) * 0.3
+    tone = np.stack([tone, tone])
+    fx = AudioFx(reverb=0.3, bass=3, comp_on=True)
+    p = Player()
+    p.load(tone, 3.0, fx)
+    out = []
+    for _ in range(100):
+        block = np.zeros((1024, 2), np.float32)
+        p._fill(block, 1024, _Clock, None)
+        out.append(block)
+    heard, want = np.concatenate(out).T, effects.render(tone, fx)
+    n = heard.shape[1]
+    assert np.isfinite(heard).all() and np.abs(heard).max() > 0.1
+    best = min(np.abs(heard[:, 9600 + d:n] - want[:, 9600:n - d]).mean() for d in range(0, 600, 1))
+    assert best < 0.01                     # what you hear is what is exported, bar a few ms of delay
+    p.close()
+
+
+def test_player_tempo_keeps_the_original_clock(app):
+    from varikal.media.player import Player
+    p = Player()
+    p.load(np.zeros((2, RATE * 4), np.float32), 4.0, AudioFx(tempo=2.0))
+    wait(lambda: p._rate == 2.0)
+    p.seek(1.0)
+    p.play()
+    t0, a = time.perf_counter(), p.position()
+    QTest.qWait(500)
+    b, dt = p.position(), time.perf_counter() - t0
+    assert b - a == pytest.approx(2 * dt, abs=0.15)
+    p.seek(3.9)
+    wait(lambda: not p.playing)            # stops at the end
+    p.close()
+
+
+def test_export_dialog_saves(window):
+    from varikal.ui.dialogs import ExportDialog
+    fill(window)
+    d = ExportDialog(window.doc, window)
+    d.choices["master"].setChecked(True)
+    assert d.path.text().endswith("song captioned.mp4")
+    d._start()
+    wait(lambda: d.saved_to, 60)
+    assert "Saved" in d.status.text()
+    d._start()                             # a second save asks before replacing
+    assert d.go.text() == "Replace file"
+    d.close()
+
+
+def test_audio_only_project(window, tmp_path):
+    import soundfile as sf
+    path = tmp_path / "song.wav"
+    sf.write(path, np.zeros((RATE * 2, 2)), RATE)
+    window.new_project(str(path))
+    fill(window)
+    window.grab()
+    assert not window.actions_["export"].isEnabled() and window.actions_["align"] is not None
+    assert Project.load(window.doc.project.path).video == str(path)
+
+
+def test_side_panels_are_never_cut_off(window):
+    window.top.setSizes([1, 5000, 1])       # as narrow as they go
+    QTest.qWait(20)
+    for tabs in (window.lyrics, window.inspector):
+        for i in range(tabs.count()):
+            tabs.setCurrentIndex(i)
+            QTest.qWait(10)
+            page = tabs.widget(i)
+            if hasattr(page, "column"):
+                assert page.widget().minimumSizeHint().width() <= page.viewport().width(), tabs.tabText(i)
