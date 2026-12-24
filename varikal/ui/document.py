@@ -11,13 +11,14 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from ..core.lyricfile import LyricFileError, parse
-from ..core.model import AudioFx, Cue, Project, Style, Word
+from ..core.model import AudioFx, Cue, Frame, Grade, Project, Sound, Style, Word
 from ..core.paths import data_dir, projects_dir
 from ..media.probe import MediaInfo
 from ..text.learner import SpellingLearner
 from ..text.phonetic import similarity
 
-SECTIONS = {"cues": "cues_changed", "style": "style_changed", "fx": "fx_changed"}
+SECTIONS = {"cues": "cues_changed", "style": "style_changed", "fx": "fx_changed", "grade": "grade_changed",
+            "frame": "frame_changed", "sounds": "clips_changed", "video_offset": "clips_changed"}
 UNDO_LIMIT = 200
 
 
@@ -25,6 +26,10 @@ class Document(QObject):
     cues_changed = Signal()
     style_changed = Signal()
     fx_changed = Signal()
+    grade_changed = Signal()
+    frame_changed = Signal()
+    clips_changed = Signal()        # a sound or the picture was moved, added, muted or removed
+    clip_selected = Signal()
     selection_changed = Signal()
     project_changed = Signal()      # another project or video was opened
     history_changed = Signal()
@@ -38,6 +43,8 @@ class Document(QObject):
         self.media: MediaInfo | None = None
         self.learner = SpellingLearner(data_dir() / "spelling.json")
         self.selection: list[str] = []
+        self.clip = ""                      # "video", the id of a sound, or nothing
+        self.follow_sound = True            # captions move along with the sound they were timed to
         self.style_scope = "all"            # or "selected"
         self.dirty = False
         self._undo: list[tuple] = []
@@ -55,7 +62,7 @@ class Document(QObject):
     def replace(self, project: Project, media: MediaInfo | None):
         self.flush()
         self.project, self.media = project, media
-        self.selection = []
+        self.selection, self.clip = [], ""
         self._undo, self._redo, self._open = [], [], None
         self.dirty = False
         self._remember_text()
@@ -190,8 +197,8 @@ class Document(QObject):
         getattr(self, SECTIONS[section]).emit()
 
     def _touched(self, sections):
-        for s in sections:
-            getattr(self, SECTIONS[s]).emit()
+        for name in dict.fromkeys(SECTIONS[s] for s in sections):
+            getattr(self, name).emit()
         if "cues" in sections:
             self.select([i for i in self.selection if self.project.cue(i)])
         self.touch()
@@ -262,6 +269,83 @@ class Document(QObject):
     def set_fx(self, values: dict, label: str = "Change audio"):
         with self.edit(label, "fx", merge="fx:" + ",".join(sorted(values))):
             self.project.fx = AudioFx.from_dict({**asdict(self.project.fx), **values})
+
+    def set_grade(self, values: dict, label: str = "Adjust picture", merge: str = ""):
+        with self.edit(label, "grade", merge=merge or "grade:" + ",".join(sorted(values))):
+            self.project.grade = Grade.from_dict({**asdict(self.project.grade), **values})
+
+    def set_frame(self, **values):
+        with self.edit("Change video shape", "frame", merge="frame:" + ",".join(sorted(values))):
+            self.project.frame = Frame.from_dict({**asdict(self.project.frame), **values})
+
+    # --- clips --------------------------------------------------------------
+    @property
+    def dragging(self) -> bool:
+        return self._open is not None
+
+    @property
+    def has_sound(self) -> bool:
+        """Whether there is anything to listen to for lyrics."""
+        s = self.project.sung()
+        return self.media is not None and s is not None and bool(s.path or self.media.has_audio)
+
+    @property
+    def length(self) -> float:
+        return self.project.length(self.media)
+
+    @property
+    def canvas(self) -> tuple[int, int]:
+        """Size of the finished video."""
+        return self.project.frame.size(self.media.width, self.media.height) if self.media else (0, 0)
+
+    def select_clip(self, clip: str):
+        if clip != self.clip:
+            self.clip = clip
+            self.clip_selected.emit()
+
+    def clip_offset(self, clip: str) -> float:
+        s = self.project.sound(clip)
+        return self.project.video_offset if clip == "video" else s.offset if s else 0.0
+
+    def place_clip(self, clip: str, at: float):
+        """Put a clip at ``at`` seconds. Use inside ``edit`` or between ``begin`` and ``commit``."""
+        p = self.project
+        if clip == "video":
+            p.video_offset = at
+        elif s := p.sound(clip):
+            by, s.offset = at - s.offset, at
+            if self.follow_sound and s is self.project.sung():
+                for c in p.cues:
+                    c.shift(by)
+
+    def move_clip(self, clip: str, at: float):
+        at = self.clip_limits(clip, at)
+        if abs(at - self.clip_offset(clip)) > 1e-6:
+            with self.edit("Move video" if clip == "video" else "Move sound", "video_offset", "sounds", "cues",
+                           merge="clip:" + clip):
+                self.place_clip(clip, at)
+
+    def clip_limits(self, clip: str, at: float) -> float:
+        """Keep a clip where some of it can still be seen or heard."""
+        long = self.media.duration if self.media else 0.0
+        return round(min(600.0, max(-max(0.0, long - 0.5), at)), 3)
+
+    def add_sound(self, path: str, name: str, offset: float = 0.0, label: str = "Add sound") -> str:
+        s = Sound(path=path, name=name, offset=round(offset, 3))
+        with self.edit(label, "sounds"):
+            self.project.sounds.append(s)
+        self.select_clip(s.id)
+        return s.id
+
+    def set_sound(self, sound_id: str, label: str = "Change sound", **values):
+        with self.edit(label, "sounds", merge=f"sound:{sound_id}:" + ",".join(values)):
+            for k, v in values.items():
+                setattr(self.project.sound(sound_id), k, v)
+
+    def remove_sound(self, sound_id: str):
+        with self.edit("Remove sound", "sounds"):
+            self.project.sounds = [s for s in self.project.sounds if s.id != sound_id or not s.path]
+        self.select_clip("")
 
     # --- text ---------------------------------------------------------------
     def set_text(self, cue_id: str, text: str):

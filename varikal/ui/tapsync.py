@@ -27,10 +27,11 @@ class TapSync(QFrame):
         self.now = QLabel()
         self.now.setTextFormat(Qt.TextFormat.RichText)
         self.whole = QCheckBox("Tap once per caption")
+        self.whole.setToolTip("Mark only where each caption starts; its words are spread evenly")
         self.whole.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.whole.toggled.connect(lambda _: self._show())
-        tap = button("Tap (Space)", self.tap, primary=True)
-        done = button("Finish (Esc)", self.stop)
+        tap = button("Tap (Space)", self.tap, primary=True, tip="Press as each word begins")
+        done = button("Finish (Esc)", self.stop, tip="Keep the times so far")
         for b in (tap, done):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         row.addWidget(self.now, 1)

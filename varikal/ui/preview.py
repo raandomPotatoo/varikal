@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..core.model import Cue, Word
+from ..media import grade
 from ..render.captions import CaptionPainter, frame_state
 from . import soft, theme
 from .document import Document
@@ -21,6 +22,8 @@ class Preview(QWidget):
     open_requested = Signal()
     file_dropped = Signal(str)
     text_requested = Signal(str)
+    menu_requested = Signal(object)         # where on the screen it was right-clicked
+    pictured = Signal(QImage)               # another frame is showing
 
     def __init__(self, doc: Document):
         super().__init__()
@@ -29,15 +32,21 @@ class Preview(QWidget):
         self.t = 0.0
         self.playing = False
         self.show_safe = False
+        self.compare = False                # show the picture as it was filmed
+        self._backdrop: tuple | None = None
         self._painter = CaptionPainter()
         self._drag: dict | None = None
         self._guides: list[tuple[str, float]] = []
         self._hover = False
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
-        self.setMinimumSize(QSize(260, 220))
+        self.setMinimumSize(QSize(200, 140))
         self.setAccessibleName("Video preview")
-        for s in (doc.cues_changed, doc.style_changed, doc.selection_changed):
+        self.setToolTip("Drag the caption to move it, its corner to resize it, or its sides to change where lines wrap.\n"
+                        "Double-click it to correct the words. Right-click for colour, shape and more.")
+        self.setToolTipDuration(6000)
+        for s in (doc.cues_changed, doc.style_changed, doc.selection_changed, doc.frame_changed, doc.grade_changed,
+                  doc.clips_changed):
             s.connect(self.update)
         doc.project_changed.connect(self._reset)
 
@@ -46,7 +55,8 @@ class Preview(QWidget):
         self.update()
 
     def set_image(self, img: QImage, _t: float = 0):
-        self.image = img
+        self.image, self._backdrop = img, None
+        self.pictured.emit(img)
         self.update()
 
     def set_time(self, t: float):
@@ -59,7 +69,7 @@ class Preview(QWidget):
         if not m or not m.width:
             w, h = 9, 16
         else:
-            w, h = m.width, m.height
+            w, h = self.doc.canvas
         area = QRectF(self.rect()).adjusted(12, 12, -12, -12)
         k = min(area.width() / w, area.height() / h)
         r = QRectF(0, 0, w * k, h * k)
@@ -102,7 +112,11 @@ class Preview(QWidget):
         soft.raised(p, fr.adjusted(-7, -7, 7, 7), 14, 5)
         p.fillRect(fr, QColor("black"))
         if not self.image.isNull():
-            p.drawImage(fr, self.image)
+            if self.t >= self.doc.project.video_offset - 1e-3:
+                self._picture(p, fr)
+            else:
+                p.setPen(QColor("#AAB7CE"))
+                p.drawText(fr, Qt.AlignmentFlag.AlignCenter, "The picture starts later")
         elif not self.doc.media.has_video:
             p.setPen(QColor(theme.MUTED))
             p.drawText(fr.adjusted(20, 20, -20, -20), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
@@ -132,6 +146,50 @@ class Preview(QWidget):
         cue = self._active()
         if cue and not self.playing and (self._hover or self._drag or cue.id in self.doc.selection):
             self._controls(p, cue)
+
+    def _picture(self, p: QPainter, fr: QRectF):
+        """The frame in the chosen shape, with its vignette. Matches ``grade.frame_filters``."""
+        f, img = self.doc.project.frame, self.image
+        iw, ih = img.width(), img.height()
+        cover = max(fr.width() / iw, fr.height() / ih)
+        w, h = fr.width() / cover, fr.height() / cover              # what a full crop would show
+        if f.size(self.doc.media.width, self.doc.media.height) == (self.doc.media.width, self.doc.media.height):
+            p.drawImage(fr, img)
+        elif f.fill == "crop":
+            p.drawImage(fr, img, QRectF((iw - w) * f.pan, (ih - h) * f.pan, w, h))
+        else:
+            if f.fill == "blur":
+                if self._backdrop is None:
+                    tiny = img.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+                    tiny = tiny.scaled(24, 24, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    self._backdrop = tiny
+                b = self._backdrop
+                k = b.width() / iw
+                p.drawImage(fr, b, QRectF((iw - w) / 2 * k, (ih - h) / 2 * k, w * k, h * k))
+                p.fillRect(fr, QColor(0, 0, 0, 89))
+            fit = min(fr.width() / iw, fr.height() / ih)
+            r = QRectF(0, 0, iw * fit, ih * fit)
+            r.moveCenter(fr.center())
+            p.drawImage(r, img)
+        g = self.doc.project.grade
+        if g.enabled and g.vignette and not self.compare:
+            k = 480 / max(fr.width(), fr.height())
+            p.drawImage(fr, grade.vignette(max(2, round(fr.width() * k)), max(2, round(fr.height() * k)), g.vignette, g.vignette_size))
+
+    def finished(self, picture: QImage, t: float) -> QImage:
+        """The full-size result at ``t`` for a frame that is already graded."""
+        w, h = self.doc.canvas
+        out = QImage(w, h, QImage.Format.Format_RGB32)
+        out.fill(QColor("black"))
+        p = QPainter(out)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        shown, self.image, self._backdrop = self.image, picture, None
+        self._picture(p, QRectF(0, 0, w, h))
+        self.image, self._backdrop = shown, None
+        for c in self.doc.project.cues_at(t):
+            self._painter.paint(p, c, self.doc.style_of(c), t, w, h)
+        p.end()
+        return out
 
     def _controls(self, p: QPainter, cue: Cue):
         r = self._block(cue).adjusted(-8, -4, 8, 4)
@@ -244,6 +302,9 @@ class Preview(QWidget):
         cue, _ = self._hit(e.position())
         if cue and cue.id != "sample":
             self.text_requested.emit(cue.id)
+
+    def contextMenuEvent(self, e):
+        self.menu_requested.emit(e.globalPos())
 
     def enterEvent(self, _):
         self._hover = True

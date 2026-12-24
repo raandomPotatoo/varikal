@@ -1,6 +1,7 @@
 """Colours, stylesheet and icons.
 
-Pale blue surfaces that look moulded from one sheet (see ``soft.py``). Colour
+Pale blue surfaces, or slate ones in dark mode, that look moulded from one sheet
+(see ``soft.py``). Colour
 is kept for meaning: violet marks what is chosen or being sung, blue is a
 caption, orange asks for a check, and pink is only ever the playhead.
 """
@@ -9,49 +10,76 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QRectF, QSettings, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from ..core.paths import data_dir
 
-BG = "#E3EDF8"
-CARD = "#EDF4FC"
-WELL = "#DBE6F3"
-HOVER = "#F8FBFF"
-LINE = "#C3D3E6"
-TEXT = "#2B3A55"
-MUTED = "#536684"
-FAINT = "#8C9DB8"         # disabled things and tick marks only
-ACCENT = "#6A4FCB"
-ACCENT_SOFT = "#DCD9F8"
-PLAYHEAD = "#E8407F"
-CHECK = "#E07B2E"
 UI_FONT = "Varikal UI"      # Quicksand at three weights, renamed as its licence asks
 
-HUES = {"violet": ("#6070EC", "#9450D2"), "blue": ("#64B0F6", "#62D3D6"),
-        "orange": ("#F6C35A", "#F08F5C"), "pink": ("#F5739C", "#E26ADB")}
-_WINDOW = "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ECF4FD, stop:1 #D5E3F2)"
-_RAISED = "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F8FBFF, stop:1 #E0EBF7)"
-_PRESSED = "qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #CFDCEB, stop:0.18 #DBE6F3, stop:1 #E3EDF8)"
-_EDGE = "border: 1px solid; border-color: #BCCDE2 #F6FAFF #FBFDFF #C3D3E6;"
+# Each name below becomes a module attribute, e.g. ``theme.TEXT``. Read them when
+# painting rather than copying them, because ``use`` swaps the whole set.
+LIGHT = dict(
+    BG="#E3EDF8", CARD="#EDF4FC", WELL="#DBE6F3", HOVER="#F8FBFF", LINE="#C3D3E6",
+    TEXT="#2B3A55", MUTED="#4C5F7D", FAINT="#8C9DB8",       # FAINT is for disabled things and tick marks only
+    ACCENT="#6A4FCB", ACCENT_SOFT="#DCD9F8", PLAYHEAD="#E8407F", CHECK="#E07B2E", GOOD="#1F8A5B",
+    TOP="#F4F9FE", BOTTOM="#E1ECF7",                        # a raised thing, lit from the top left
+    TOP_HOVER="#FFFFFF", BOTTOM_HOVER="#EDF5FD", KNOB="#FFFFFF", KNOB_LOW="#EAF2FB",
+    CARD_TOP="#F0F6FD", CARD_BOTTOM="#E2ECF7", TRACK="#CBD9EA", FLOAT="#FAFCFF", MENU="#F4F8FD",
+    WINDOW_A="#ECF4FD", WINDOW_B="#D5E3F2", PRESS_A="#CFDCEB", PRESS_B="#DBE6F3", PRESS_C="#E3EDF8",
+    EDGE="#BCCDE2 #F6FAFF #FBFDFF #C3D3E6", BOX_EDGE="#FFFFFF #D3E0EE #C3D3E6 #FFFFFF", SCROLL="#B4C6DD",
+    RIM="#BEFFFFFF", SHADE="#8FADCF", SHINE="#FFFFFF", SHADE_BY=1.0, SHINE_BY=1.0, CAPTION_INK="#15304A")
+DARK = dict(
+    BG="#242B38", CARD="#2A3241", WELL="#1E242F", HOVER="#364052", LINE="#414C60",
+    TEXT="#E8EDF7", MUTED="#AAB7CE", FAINT="#6B7890",
+    ACCENT="#B3A3FF", ACCENT_SOFT="#454070", PLAYHEAD="#FF6B9F", CHECK="#F5A05C", GOOD="#62D6A2",
+    TOP="#343E50", BOTTOM="#29313F",
+    TOP_HOVER="#404B60", BOTTOM_HOVER="#323C4D", KNOB="#CBD5E6", KNOB_LOW="#9AA8C0",
+    CARD_TOP="#2D3646", CARD_BOTTOM="#262E3B", TRACK="#181D27", FLOAT="#364052", MENU="#2D3646",
+    WINDOW_A="#272F3D", WINDOW_B="#1F2530", PRESS_A="#181D26", PRESS_B="#1E242F", PRESS_C="#232A36",
+    EDGE="#161B24 #343E50 #3A4559 #1A202A", BOX_EDGE="#465269 #2A3241 #1E242F #465269", SCROLL="#4C5970",
+    RIM="#1EFFFFFF", SHADE="#0B0E14", SHINE="#5A6985", SHADE_BY=1.35, SHINE_BY=0.28, CAPTION_INK="#0F2438")
+globals().update(LIGHT)
+dark = False
 
-QSS = f"""
+HUES = {"violet": ("#5768E2", "#8E4BCB"), "blue": ("#64B0F6", "#62D3D6"),
+        "orange": ("#F6C35A", "#F08F5C"), "pink": ("#F5739C", "#E26ADB")}
+
+
+def use(is_dark: bool):
+    """Switch every colour. ``apply`` does this and also updates what is on screen."""
+    global dark
+    dark = is_dark
+    globals().update(DARK if is_dark else LIGHT)
+    icon.cache_clear()
+
+
+def _slope(a: str, b: str) -> str:
+    return f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {a}, stop:1 {b})"
+
+
+def _qss() -> str:
+    _WINDOW, _RAISED = _slope(WINDOW_A, WINDOW_B), _slope(TOP_HOVER, BOTTOM)
+    _PRESSED = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {PRESS_A}, stop:0.18 {PRESS_B}, stop:1 {PRESS_C})"
+    _EDGE = f"border: 1px solid; border-color: {EDGE};"
+    return f"""
 * {{ font-family: "{UI_FONT}"; font-size: 13px; font-weight: 600; color: {TEXT}; }}
 QMainWindow, QDialog {{ background: {_WINDOW}; }}
+QDialog#soft {{ background: transparent; }}
 QWidget#panel, QTabWidget#panel {{ background: transparent; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
 QLabel {{ background: transparent; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
 QLabel[role="heading"] {{ font-size: 15px; font-weight: 700; }}
 QLabel[role="title"] {{ font-size: 24px; font-weight: 500; }}
-QLabel#toast {{ background: #FAFCFF; border: 1px solid #FFFFFF; border-radius: 14px; padding: 11px 16px; }}
-QToolTip {{ background: #FAFCFF; color: {TEXT}; border: 1px solid {LINE}; padding: 5px 7px; }}
+QLabel#toast {{ background: {FLOAT}; border: 1px solid {TOP_HOVER}; border-radius: 14px; padding: 11px 16px; }}
+QToolTip {{ background: {FLOAT}; color: {TEXT}; border: 1px solid {LINE}; padding: 7px 10px; font-weight: 500; }}
 
-QMenuBar {{ background: transparent; padding: 5px 12px 0 12px; }}
+QMenuBar {{ background: transparent; padding: 0; }}
 QMenuBar::item {{ padding: 5px 11px; border-radius: 9px; background: transparent; }}
 QMenuBar::item:selected {{ background: {HOVER}; }}
-QMenu {{ background: #F4F8FD; border: 1px solid {LINE}; padding: 6px; }}
+QMenu {{ background: {MENU}; border: 1px solid {LINE}; padding: 6px; }}
 QMenu::item {{ padding: 7px 26px 7px 14px; border-radius: 8px; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; }}
 QMenu::item:disabled {{ color: {FAINT}; }}
@@ -66,7 +94,7 @@ QToolButton:pressed, QToolButton:checked {{ background: {_PRESSED}; }}
 QToolButton:disabled {{ color: {FAINT}; }}
 QToolButton:focus {{ border: 1px solid {ACCENT}; }}
 
-QPushButton {{ background: {_RAISED}; border: 1px solid #FFFFFF; border-radius: 11px; padding: 8px 16px; font-weight: 700; }}
+QPushButton {{ background: {_RAISED}; border: 1px solid {TOP_HOVER}; border-radius: 11px; padding: 8px 16px; font-weight: 700; }}
 QPushButton:hover {{ background: {HOVER}; }}
 QPushButton:pressed {{ background: {_PRESSED}; }}
 QPushButton:disabled {{ color: {FAINT}; }}
@@ -76,15 +104,15 @@ QPushButton[soft="segment"] {{ padding: 9px 4px; }}
 
 QLineEdit, QPlainTextEdit, QDoubleSpinBox, QSpinBox {{
   background: {_PRESSED}; {_EDGE} border-radius: 10px; padding: 6px 9px;
-  selection-background-color: {ACCENT}; selection-color: #FFFFFF; }}
+  selection-background-color: {ACCENT}; selection-color: {FLOAT}; }}
 QPlainTextEdit {{ background: {WELL}; }}
-QComboBox {{ background: {_RAISED}; border: 1px solid; border-color: #FFFFFF #D3E0EE #C3D3E6 #FFFFFF; border-radius: 10px; padding: 7px 11px; }}
+QComboBox {{ background: {_RAISED}; border: 1px solid; border-color: {BOX_EDGE}; border-radius: 10px; padding: 7px 11px; }}
 QLineEdit:focus, QPlainTextEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus {{ border: 1px solid {ACCENT}; }}
-QDoubleSpinBox, QSpinBox {{ padding: 4px 5px; }}
+QDoubleSpinBox, QSpinBox {{ padding: 4px 8px 4px 4px; }}
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QSpinBox::up-button, QSpinBox::down-button {{ width: 0; }}
 QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox::down-arrow {{ image: url("@down"); width: 14px; height: 14px; }}
-QComboBox QAbstractItemView {{ background: #F4F8FD; border: 1px solid {LINE}; selection-background-color: {ACCENT_SOFT};
+QComboBox QAbstractItemView {{ background: {MENU}; border: 1px solid {LINE}; selection-background-color: {ACCENT_SOFT};
   selection-color: {TEXT}; outline: none; }}
 QCheckBox, QRadioButton {{ spacing: 10px; padding: 2px; border-radius: 8px; border: 1px solid transparent; }}
 QCheckBox:focus, QRadioButton:focus {{ border-color: {ACCENT}; }}
@@ -115,7 +143,7 @@ QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: transparent; color: {MUTED}; border: none; padding: 7px; }}
 QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 13px; margin: 0; }}
-QScrollBar::handle {{ background: #B4C6DD; border-radius: 3px; min-width: 40px; min-height: 30px; margin: 3px; }}
+QScrollBar::handle {{ background: {SCROLL}; border-radius: 3px; min-width: 40px; min-height: 30px; margin: 3px; }}
 QScrollBar::handle:hover {{ background: {FAINT}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
@@ -151,13 +179,30 @@ _ICONS = {
     "zoom_in": '<circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L21 21M10.500 7.500v6M7.500 10.500h6"/>',
     "zoom_out": '<circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L21 21M7.500 10.500h6"/>',
     "fit": '<path d="M3 5v14M21 5v14M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3"/>',
+    "mic": '<rect x="9" y="2.500" width="6" height="11.500" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.500M8.500 21.500h7"/>',
+    "record": '<circle cx="12" cy="12" r="6.500" fill="#E8407F" stroke="#E8407F"/>',
+    "stop": '<rect x="6.500" y="6.500" width="11" height="11" rx="2.500" fill="{c}"/>',
+    "sync": '<rect x="2.500" y="4" width="12" height="6" rx="2"/><rect x="9.500" y="14" width="12" height="6" rx="2"/><path d="M9.500 10v3M14.500 11v3"/>',
+    "palette": '<path d="M12 3a9 9 0 0 0 0 18c1.600 0 2.200-1 1.800-2.200-.5-1.500.4-2.800 2-2.800H18a3 3 0 0 0 3-3c0-5.500-4-10-9-10z"/><path d="M7.500 12h.01M9.500 7.800h.01M14.500 7.800h.01" stroke-width="2.600"/>',
+    "youtube": '<rect x="2.500" y="5" width="19" height="14" rx="4"/><path d="M10 9v6l5-3z" fill="{c}"/>',
+    "moon": '<path d="M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500z"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400"/>',
+    "help": '<path d="M9 9.200a3 3 0 1 1 4.300 2.700c-.9.500-1.300 1-1.300 2.100M12 17.500h.01"/>',
+    "min": '<path d="M7 12h10"/>',
+    "max": '<rect x="7" y="7" width="10" height="10" rx="2.500"/>',
+    "restore": '<rect x="6" y="9" width="9" height="9" rx="2"/><path d="M10 6.500h6a2 2 0 0 1 2 2v6"/>',
+    "close": '<path d="M7.500 7.500l9 9M16.500 7.500l-9 9"/>',
+    "mute": '<path d="M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5"/>',
+    "camera": '<path d="M4 7.500h3.500L9 5h6l1.500 2.500H20a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.500a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.500"/>',
+    "music": '<path d="M9 18V6l11-2.500v12"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="15.500" r="2.500"/>',
     "left": '<path d="M4 6h16M4 12h10M4 18h13"/>',
     "center": '<path d="M4 6h16M7 12h10M5.500 18h13"/>',
     "right": '<path d="M4 6h16M10 12h10M7 18h13"/>',
 }
 
 
-def pixmap(name: str, color: str = TEXT, size: int = 20, ratio: float = 2.0) -> QPixmap:
+def pixmap(name: str, color: str = "", size: int = 20, ratio: float = 2.0) -> QPixmap:
+    color = color or TEXT
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
            f'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
            f'{_ICONS[name].replace("{c}", color)}</svg>')
@@ -171,11 +216,53 @@ def pixmap(name: str, color: str = TEXT, size: int = 20, ratio: float = 2.0) -> 
 
 
 @lru_cache(maxsize=None)
-def icon(name: str, color: str = TEXT) -> QIcon:
+def icon(name: str, color: str = "") -> QIcon:
     ic = QIcon(pixmap(name, color))
     ic.addPixmap(pixmap(name, ACCENT), QIcon.Mode.Normal, QIcon.State.On)
     ic.addPixmap(pixmap(name, FAINT), QIcon.Mode.Disabled, QIcon.State.Off)
     return ic
+
+
+def dress(target, name: str):
+    """Give a button or action an icon that follows the theme."""
+    target.setProperty("themeIcon", name)
+    target.setIcon(icon(name))
+
+
+def dress_label(target, name: str, size: int = 18):
+    target.setProperty("themePixmap", name)
+    target.setProperty("themePixmapSize", size)
+    target.setPixmap(pixmap(name, MUTED, size))
+
+
+def palette() -> QPalette:
+    pal, R = QPalette(), QPalette.ColorRole
+    for role, colour in ((R.Window, BG), (R.Base, CARD), (R.AlternateBase, WELL), (R.Button, CARD), (R.Text, TEXT),
+                         (R.WindowText, TEXT), (R.ButtonText, TEXT), (R.Highlight, ACCENT), (R.HighlightedText, FLOAT),
+                         (R.ToolTipBase, FLOAT), (R.ToolTipText, TEXT), (R.PlaceholderText, FAINT), (R.Link, ACCENT)):
+        pal.setColor(role, QColor(colour))
+    return pal
+
+
+def wants_dark(app) -> bool:
+    mode = QSettings().value("theme", "light", str)
+    return mode == "dark" or (mode == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+
+
+def apply(app, is_dark: bool | None = None):
+    """Set the theme and bring everything already on screen along."""
+    use(wants_dark(app) if is_dark is None else is_dark)
+    app.setPalette(palette())
+    app.setStyleSheet(stylesheet())
+    for w in app.allWidgets():
+        for target in (w, *w.actions()):
+            if name := target.property("themeIcon"):
+                target.setIcon(icon(name))
+        if name := w.property("themePixmap"):
+            w.setPixmap(pixmap(name, MUTED, w.property("themePixmapSize")))
+        if hasattr(w, "rethemed"):          # for those that keep drawings or coloured text
+            w.rethemed()
+        w.update()
 
 
 def _switch(on: bool, dim: bool = False) -> QPixmap:
@@ -189,10 +276,10 @@ def _switch(on: bool, dim: bool = False) -> QPixmap:
     if on:
         soft.lit(p, track, "violet", 10, 0)
     else:
-        soft.inset(p, track, 10, 2.5, "#CBD9EA")
+        soft.inset(p, track, 10, 2.5, TRACK)
     knob = QRectF(23 if on else 3, 4, 16, 16)
     p.setOpacity(0.5 if dim else 1)
-    soft.raised(p, knob, 8, 1, "#FFFFFF", "#EEF4FB")
+    soft.raised(p, knob, 8, 1, "#FFFFFF" if on else KNOB, "#EEF4FB" if on else KNOB_LOW)
     p.end()
     return px
 
@@ -204,7 +291,7 @@ def _radio(on: bool) -> QPixmap:
     px.fill(Qt.GlobalColor.transparent)
     p = QPainter(px)
     p.scale(4, 4)
-    soft.inset(p, QRectF(1, 1, 20, 20), 10, 2.5, "#CBD9EA")
+    soft.inset(p, QRectF(1, 1, 20, 20), 10, 2.5, TRACK)
     if on:
         soft.lit(p, QRectF(6, 6, 10, 10), "violet", 5, 0)
     p.end()
@@ -214,10 +301,10 @@ def _radio(on: bool) -> QPixmap:
 def stylesheet() -> str:
     """The stylesheet with its small images, which Qt can only read from files."""
     folder = data_dir("cache", "theme")
-    css = QSS
+    css, tone = _qss(), "dark" if dark else "light"
     for name, px in (("down", pixmap("down", MUTED, 32, 1.0)), ("switch_off", _switch(False)), ("switch_on", _switch(True)),
                      ("switch_dim", _switch(False, True)), ("radio_off", _radio(False)), ("radio_on", _radio(True))):
-        path = folder / f"{name}.png"
+        path = folder / f"{name}_{tone}.png"
         px.save(str(path))
         css = css.replace(f'"@{name}"', f'"{path.as_posix()}"')
     return css

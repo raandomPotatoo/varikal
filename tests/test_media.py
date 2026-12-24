@@ -205,3 +205,168 @@ def test_ffmpeg_is_never_pointed_at_private_folders(app, make_video, tmp_path, m
     assert len(asked) >= 4
     assert not [c for c in asked if any(str(hidden) in str(part) for part in c)]
     assert [f.name for f in folder.iterdir()] == ["o.mp4"]
+
+
+# --- clips, picture and shape -----------------------------------------------
+def tone_at(path, secs=(0.0, None)):
+    a = audio.load(path)[0]
+    return a[round(secs[0] * 48000):None if secs[1] is None else round(secs[1] * 48000)]
+
+
+def test_mix_places_and_scales():
+    from varikal.media.mix import mix
+    one = np.ones((2, 48000), np.float32)
+    out = mix([(one, 0.5, 0.0), (one, -0.25, -6.0206)], 2.0)
+    assert out.shape == (2, 96000)
+    assert out[0, [0, 30000, 40000, 71999, 72001]] == pytest.approx([0.5, 1.5, 1.0, 1.0, 0.0], abs=1e-3)
+    assert mix([(one, 0.0, 0.0)], 1.0) is one
+
+
+def test_matching_two_recordings():
+    from varikal.media.mix import find_offset
+    r = np.random.default_rng(1)
+    loud = np.repeat(r.random(300) ** 3, 1600)
+    x = (r.normal(size=loud.size) * loud * 0.2).astype(np.float32)
+    late, sure = find_offset(x, np.concatenate([np.zeros(19744, np.float32), x * 0.4]) + r.normal(size=x.size + 19744).astype("f4") * 0.01)
+    assert late == pytest.approx(-1.234, abs=0.001) and sure > 0.6
+    _, sure = find_offset(x, (r.normal(size=loud.size) * np.repeat(r.random(300) ** 3, 1600)).astype(np.float32))
+    assert sure < 0.6
+
+
+def test_moved_sound_is_saved_where_it_was_put(app, make_video, tmp_path):
+    """A click added at 0.5 s and moved to 1.5 s, over a muted original."""
+    import soundfile as sf
+
+    from varikal.core.model import Sound
+    click = np.zeros((48000, 2), np.float32)
+    click[24000:24200] = 0.8
+    sf.write(tmp_path / "click.wav", click, 48000)
+    p = project(make_video())
+    p.sounds[0].muted = True
+    p.sounds.append(Sound(path=str(tmp_path / "click.wav"), offset=1.0))
+    out = export(p, ExportOptions(str(tmp_path / "o.mp4"), "instagram"))
+    assert np.argmax(np.abs(tone_at(out)) > 0.2) / 48000 == pytest.approx(1.5, abs=0.003)
+    # Sliding the picture a second later leaves out the part with no picture.
+    p.video_offset = 0.75
+    out = export(p, ExportOptions(str(tmp_path / "o2.mp4"), "instagram"))
+    assert np.argmax(np.abs(tone_at(out)) > 0.2) / 48000 == pytest.approx(0.75, abs=0.003)
+    assert probe(out).duration == pytest.approx(3.0, abs=0.08)
+
+
+def test_saving_a_part(app, make_video, tmp_path):
+    src = make_video()
+    out = export(project(src), ExportOptions(str(tmp_path / "o.mp4"), "lossless", start=1.0, end=2.0))
+    assert probe(out).duration == pytest.approx(1.0, abs=0.07)
+    a, b = frames(src), frames(out)
+    first = min(a, key=lambda f: abs(f[0] - 1.0))
+    assert np.array_equal(first[1][:200], b[0][1][:200])      # above the caption
+
+
+@pytest.mark.parametrize("pix", ["yuv420p", "yuvj420p", "yuv420p10le"])
+def test_preview_and_saved_colours_agree(app, make_video, tmp_path, pix):
+    from varikal.core.model import Grade
+    from varikal.media import grade
+    codec = ("libx265", "-crf", "16", "-x265-params", "log-level=error") if "10" in pix else ("libx264", "-crf", "12")
+    p = project(make_video(pix=pix, codec=codec, secs=1))
+    p.cues = []
+    p.grade = Grade(brightness=15, contrast=20, warmth=25, saturation=-30, shadows=20, vignette=60,
+                    curves={"rgb": [[0, 0.05], [0.4, 0.5], [1, 1]], "r": [[0, 0], [1, 0.9]]})
+    out = export(p, ExportOptions(str(tmp_path / "o.mp4"), "lossless"))
+
+    def shot(path, g=None):
+        from varikal.media.video import to_qimage
+        info = probe(path)
+        r = FrameReader(info, 640)
+        img = to_qimage(r.frame_at(0.5), info, 640, grade.Grader(), g or Grade())
+        r.close()
+        return img
+
+    from PySide6.QtGui import QImage, QPainter
+    want = shot(p.video, p.grade)
+    q = QPainter(want)
+    q.drawImage(0, 0, grade.vignette(want.width(), want.height(), 60, 50))
+    q.end()
+    got = shot(out)
+    pixels = lambda i: np.frombuffer(i.convertToFormat(QImage.Format.Format_RGB32).constBits(), "u1").reshape(-1, 4)[:, :3].astype(int)
+    diff = np.abs(pixels(want) - pixels(got))
+    assert np.median(diff) <= 2 and np.percentile(diff, 95) <= 10
+    assert np.abs(pixels(got) - pixels(shot(p.video))).mean() > 12      # and it did something
+
+
+@pytest.mark.parametrize("fill", ["crop", "blur", "black"])
+def test_shapes(app, make_video, tmp_path, fill):
+    from varikal.core.model import Frame
+    p = project(make_video(size="640x360", secs=1))
+    p.frame = Frame("9:16", fill)
+    out = export(p, ExportOptions(str(tmp_path / "o.mp4"), "youtube", short_side=720, loudness=-14.0))
+    info = probe(out)
+    assert (info.width, info.height, info.pix_fmt) == (720, 1280, "yuv420p")
+    top = frames(out)[5][1][:100, :720]
+    assert (top.std() > 20) if fill == "crop" else (top.max() < 30) if fill == "black" else np.abs(np.diff(top.astype(int), axis=1)).max() < 12
+    from varikal.media.loudness import measure
+    assert measure(audio.load(out)) == pytest.approx(-14, abs=1.5)
+    assert sorted(f.name for f in tmp_path.iterdir() if f.is_file()) == ["o.mp4"]
+
+
+def test_curves_are_smooth_and_stay_put():
+    from varikal.core.model import Grade
+    from varikal.media.grade import channel_curves, filters, spline
+    x = np.linspace(0, 1, 200)
+    assert filters(Grade()) == [] and np.allclose(channel_curves(Grade()), np.linspace(0, 1, 65))
+    y = spline([[0, 0], [0.3, 0.6], [0.35, 0.62], [1, 1]], x)
+    assert (np.diff(y) >= -1e-9).all() and y.max() <= 1
+    for key in ("brightness", "contrast", "shadows", "highlights", "warmth", "tint"):
+        for v in (-100, 100):
+            c = channel_curves(Grade(**{key: v}))
+            assert c.min() >= 0 and c.max() <= 1 and (np.diff(c, axis=1) >= -1e-6).all(), key
+
+
+class FakeMic:
+    """Stands in for a sound card: hands over one second of a rising ramp."""
+
+    default_name = "Studio microphone"
+
+    def install(self, monkeypatch, fail=False):
+        from types import SimpleNamespace as N
+
+        from varikal.media import recorder
+
+        class Stream:
+            def __init__(s, device, samplerate, channels, dtype, callback):
+                if fail:
+                    raise RuntimeError("Device unavailable")
+                s.callback, s.n = callback, samplerate // 10
+
+            def start(s):
+                for i in range(10):
+                    s.callback(np.full((s.n, 1), i / 20, np.float32), s.n, N(currentTime=5.0, inputBufferAdcTime=4.9), None)
+            stop = close = lambda s: None
+        dev = {"name": self.default_name, "max_input_channels": 1, "default_samplerate": 44100.0}
+        monkeypatch.setattr(recorder, "sd", N(
+            InputStream=Stream, query_devices=lambda *a: dev if a else [dev], default=N(hostapi=0),
+            query_hostapis=lambda: [{"default_input_device": 0, "devices": [0]}]))
+        return recorder
+
+
+def test_recording(tmp_path, monkeypatch):
+    import time
+    rec = FakeMic().install(monkeypatch)
+    assert rec.microphones() == [(0, "Studio microphone")]
+    r = rec.Recorder(tmp_path / "take.wav", 0)
+    r.start()
+    assert r.stop() == pytest.approx(1.0) and not r.clipped
+    assert time.perf_counter() - r.began == pytest.approx(0.1, abs=0.08)
+    assert audio.load(tmp_path / "take.wav").shape[1] == pytest.approx(48000, abs=50)
+    rec = FakeMic().install(monkeypatch, fail=True)
+    with pytest.raises(rec.RecordError, match="Device unavailable"):
+        rec.Recorder(tmp_path / "b.wav", 0)
+    assert not (tmp_path / "b.wav").exists()
+
+
+def test_preventing_clipping_does_not_change_the_level():
+    t = np.arange(48000) / 48000
+    quiet = np.tile(0.1 * np.sin(2 * np.pi * 440 * t), (2, 1)).astype(np.float32)
+    out = effects.render(quiet, AudioFx(bass=0.01))
+    assert np.abs(out[:, 9600:]).max() == pytest.approx(0.1, rel=0.03)
+    loud = effects.render(quiet * 8, AudioFx(gain=12))
+    assert 0.8 < np.abs(loud[:, 9600:]).max() <= 0.95

@@ -54,6 +54,7 @@ class Player(QObject):
         self._anchor = (0.0, 0.0)        # (clock time, position) while playing
         self._stream = None
         self._peak = 0.0
+        self.recent = np.zeros(4096, np.float32)      # what was just played, for the meters
         self._worker: _Stretcher | None = None
         self._debounce = QTimer(self, singleShot=True, interval=250)
         self._debounce.timeout.connect(self._restretch)
@@ -113,6 +114,37 @@ class Player(QObject):
             self._sample = int(t / self._rate * RATE)
             self._anchor = (time.perf_counter(), t)
         self._pos = t
+
+    def swap_source(self, audio: np.ndarray | None, duration: float):
+        """New sound for the same project, for example after a clip moved. Playback carries on."""
+        self._source, self.duration = audio, duration
+        if self._wanted_key() == (1.0, 0.0):
+            self._swap(audio, self._fx)
+        else:
+            self._restretch()
+
+    @property
+    def ready(self) -> bool:
+        """True when pitch and tempo changes have reached what will be played."""
+        return self._worker is None and self._wanted_key() == self._stretch_key
+
+    def around(self, t: float, n: int = 4096) -> np.ndarray:
+        """Mono sound just after ``t`` with the effects on, for drawing while paused."""
+        with self._lock:
+            buf, rate = self._buffer, self._rate
+        if buf is None:
+            return np.zeros(n, np.float32)
+        i = int(t / rate * RATE)
+        warm = max(0, i - 4096)
+        part = np.ascontiguousarray(buf[:, warm:i + n])
+        if part.shape[1] and len(chain := effects.build_chain(self._fx)):
+            part = chain(part, RATE)
+        out = part.mean(axis=0)[i - warm:]
+        return np.pad(out, (0, n - len(out)))
+
+    def finished_sound(self) -> tuple[np.ndarray | None, AudioFx]:
+        """The whole track before the live effects, and the effects to put on it."""
+        return self._buffer, replace(self._fx)
 
     # --- transport --------------------------------------------------------
     def position(self) -> float:
@@ -189,6 +221,8 @@ class Player(QObject):
             self._anchor = (time.perf_counter() + delay, i / RATE * self._rate)
         block = np.clip(block * self.volume, -1, 1)
         self._peak = float(np.abs(block).max())
+        mono = block.mean(axis=0)
+        self.recent = np.concatenate([self.recent[len(mono):], mono])[-4096:]
         out[:] = block.T
 
     def _on_tick(self):

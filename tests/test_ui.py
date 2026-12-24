@@ -3,9 +3,11 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox, QLabel,
+                               QScrollArea, QScrollBar, QTableWidget, QTabWidget, QWidget)
 
 from varikal.core.model import AudioFx, Cue, Project, Word
 from varikal.media.audio import RATE
@@ -17,7 +19,8 @@ def window(app, make_video, tmp_path, monkeypatch):
     from varikal.app import create_app
     create_app([])
     from varikal.ui.main_window import MainWindow
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    from varikal.ui import main_window
+    monkeypatch.setattr(main_window, "ask", lambda *a, **k: True)
     w = MainWindow()
     w.resize(1400, 900)
     w.show()
@@ -298,13 +301,302 @@ def test_audio_only_project(window, tmp_path):
     assert Project.load(window.doc.project.path).video == str(path)
 
 
+PAGES = ("Look", "Motion", "Timing", "Colour", "Shape", "Effects", "Sync")
+
+
+def every_page(w):
+    """Show each page of the window in turn, with a second sound so all controls exist."""
+    fill(w)
+    w.doc.add_sound(w.doc.project.video, "Voice", 0.5)
+    w.doc.select([w.doc.project.cues[0].id])
+    for name in PAGES:
+        w.lyrics.setCurrentIndex(PAGES.index(name) % 2)
+        w.inspector.show_page(name)
+        QTest.qWait(15)
+        yield name
+
+
+def dialogs(w):
+    from varikal.ui.dialogs import ExportDialog, TrainDialog
+    from varikal.ui.record_dialog import RecordDialog
+    from varikal.ui.setup_dialog import SetupDialog
+    from varikal.ui.tour import HelpDialog
+    from varikal.ui.youtube import YouTubeDialog
+    return [ExportDialog(w.doc, w), TrainDialog(w.doc, w.lyrics.job_options(), w), YouTubeDialog(w.doc, w.player, w),
+            RecordDialog(w.doc, w.player, w), HelpDialog(w), SetupDialog(w)]
+
+
 def test_side_panels_are_never_cut_off(window):
     window.top.setSizes([1, 5000, 1])       # as narrow as they go
-    QTest.qWait(20)
-    for tabs in (window.lyrics, window.inspector):
-        for i in range(tabs.count()):
-            tabs.setCurrentIndex(i)
+    for name in every_page(window):
+        for area in window.findChildren(QScrollArea):
+            if area.isVisible() and area.widget():
+                assert area.widget().minimumSizeHint().width() <= area.viewport().width(), (name, area)
+
+
+def test_fits_a_small_laptop_screen(window):
+    window.resize(1180, 640)                # 1920 x 1080 at 150 %, less the taskbar
+    QTest.qWait(30)
+    assert window.width() == 1180 and window.height() == 640
+    for key in ("new", "record", "colour", "learn"):
+        assert window.tool_button(key).isVisible(), key
+    assert window.export_button.isVisible() and window.preview.height() > 100
+
+
+def test_everything_explains_itself_on_hover(window):
+    def silent(root):
+        kinds = (QAbstractButton, QAbstractSlider, QAbstractSpinBox, QComboBox)
+        out = []
+        for one in root.findChildren(QWidget):
+            if not isinstance(one, kinds) or not one.isVisible() or isinstance(one, QScrollBar):
+                continue
+            if isinstance(one.parent(), (QTableWidget, QScrollBar)) or one.objectName() == "qt_toolbar_ext_button":
+                continue
+            up = one
+            while up is not None and up is not root and not up.toolTip():
+                up = up.parentWidget()
+            if (up is None or up is root) and getattr(one, "text", lambda: "")() not in ("Close", "Back", "Next", "Download", "Not now"):
+                out.append((type(one).__name__, one.accessibleName() or getattr(one, "text", lambda: "")()))
+        return out
+    missing = set()
+    for _ in every_page(window):
+        missing.update(silent(window))
+    for d in dialogs(window):
+        d.show()
+        tabs = d.findChild(QTabWidget)
+        for i in range(tabs.count() if tabs else 1):
+            if tabs:
+                tabs.setCurrentIndex(i)
             QTest.qWait(10)
-            page = tabs.widget(i)
-            if hasattr(page, "column"):
-                assert page.widget().minimumSizeHint().width() <= page.viewport().width(), tabs.tabText(i)
+            missing.update((type(d).__name__, *m) for m in silent(d))
+        d.close()
+    assert not missing
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_all_text_is_readable_in_both_modes(window, dark):
+    """Measures the drawn text of every label against the pixels around it."""
+    from varikal.ui import theme
+    theme.apply(QApplication.instance(), dark)
+    faint = set()
+
+    def look(root, where):
+        picture = root.grab().toImage().convertToFormat(QImage.Format.Format_RGB888)
+        px = np.frombuffer(picture.constBits(), np.uint8).reshape(picture.height(), picture.bytesPerLine())
+        px = px[:, :picture.width() * 3].reshape(picture.height(), -1, 3) / 255
+        lum = np.where(px <= 0.04045, px / 12.92, ((px + 0.055) / 1.055) ** 2.4) @ [0.2126, 0.7152, 0.0722]
+        for one in root.findChildren(QLabel) + root.findChildren(QAbstractButton):
+            text = one.text()
+            if not one.isVisible() or not one.isEnabled() or not text or one.visibleRegion().boundingRect().height() < one.height():
+                continue
+            r = QRect(one.mapTo(root, QPoint(0, 0)), one.size()).intersected(picture.rect())
+            seen = lum[r.top():r.bottom() + 1, r.left():r.right() + 1].ravel()
+            if len(seen) < 60:
+                continue
+            ground = np.median(seen)
+            best = max((ground + 0.05) / (seen.min() + 0.05), (seen.max() + 0.05) / (ground + 0.05))
+            if best < 4.5:
+                faint.add((where, text[:30], round(best, 1)))
+
+    try:
+        for name in every_page(window):
+            look(window, name)
+        for d in dialogs(window):
+            d.show()
+            QTest.qWait(10)
+            look(d, type(d).__name__)
+            d.close()
+    finally:
+        theme.apply(QApplication.instance(), False)
+    assert not faint
+
+
+def test_dragging_a_sound_clip_moves_it(window):
+    v, doc = window.timeline.view, window.doc
+    v.snap = False
+    doc.add_sound(doc.project.video, "Voice", 0.0)
+    s = doc.project.sounds[-1]
+    wait(lambda: v.clips())
+    QTest.qWait(30)
+    before = window.player._source.copy()
+    lane, *_ = v.clips()[s.id]
+    drag(v, QPointF(v.x(2.0), lane.center().y()), v.x(3.0) - v.x(2.0))
+    assert doc.project.sound(s.id).offset == pytest.approx(1.0, abs=0.05)
+    assert not np.array_equal(window.player._source[:RATE * 3], before[:RATE * 3])       # heard at once
+    doc.undo()
+    assert doc.project.sound(s.id).offset == 0.0
+
+
+def test_dragging_the_picture_keeps_captions_with_the_sound(window):
+    v, doc = window.timeline.view, window.doc
+    fill(window)
+    v.snap = False
+    doc.follow_sound = False
+    lane, *_ = v.clips()["video"]
+    times = [c.start for c in doc.project.cues]
+    drag(v, QPointF(v.x(2.0), lane.center().y()), v.x(2.5) - v.x(2.0))
+    assert doc.project.video_offset == pytest.approx(0.5, abs=0.05)
+    assert [c.start for c in doc.project.cues] == times
+
+
+def test_typing_seconds_moves_a_clip(window):
+    window.inspector.show_page("Sync")
+    window.doc.add_sound(window.doc.project.video, "Voice", 0.0)
+    QTest.qWait(30)
+    spin = [s for s in window.inspector.clips.findChildren(QAbstractSpinBox) if s.isVisible() and s.suffix().strip() == "s"][-1]
+    spin.setValue(0.75)
+    spin.editingFinished.emit()
+    assert window.doc.project.sounds[-1].offset == pytest.approx(0.75)
+
+
+def test_lyrics_heard_on_a_moved_sound_land_in_the_right_place(window):
+    doc = window.doc
+    sound = doc.project.sung()
+    doc.set_sound(sound.id, "Move", offset=1.5)
+    window._job_sound = sound.id
+    (cue,) = window._on_timeline([Cue.from_words([Word("njan", 0.5, 0.9)])])
+    assert cue.start == pytest.approx(2.0) and cue.words[0].end == pytest.approx(2.4)
+
+
+def test_colour_changes_reach_the_preview(window):
+    before = window.preview.image.pixelColor(20, 20)
+    window.doc.set_grade(dict(brightness=60))
+    wait(lambda: window.preview.image.pixelColor(20, 20) != before)
+    window.actions_["compare"].trigger()
+    wait(lambda: window.preview.image.pixelColor(20, 20) == before)
+
+
+def test_right_click_menus(window):
+    fill(window)
+    seen = []
+    keep = window._menu
+
+    def spy(menu):
+        seen.append(menu)
+        return keep(menu)
+    window._menu = spy
+    window._picture_menu(QPoint(10, 10))
+    assert "Adjust colour, curves and vignette…" in [a.text() for a in seen[0].actions()]
+    seen[0].close()
+    for kind, item in (("caption", window.doc.project.cues[0].id), ("video", "video"), ("sound", window.doc.project.sounds[0].id)):
+        n = len(seen)
+        window._timeline_menu(kind, item, QPoint(10, 10))
+        assert seen[n].actions()
+        seen[n].close()
+
+
+def test_a_recording_becomes_a_clip(window, monkeypatch, tmp_path):
+    """Stands in for the sound card; everything after it is the real thing."""
+    import sounddevice as sd
+    from varikal.media import recorder
+    monkeypatch.setattr(recorder, "microphones", lambda: [(0, "Test microphone")])
+
+    class FakeInput:
+        samplerate, latency = 48000, 0.01
+
+        def __init__(self, **k):
+            self.back, self.on = k["callback"], False
+
+        def start(self):
+            self.on = True
+
+        def feed(self, n):
+            tone = np.full((n, 1), 0.3, np.float32)
+            self.back(tone, n, type("T", (), {"currentTime": 1.0, "inputBufferAdcTime": 0.99})(), sd.CallbackFlags())
+
+        def stop(self):
+            self.on = False
+
+        abort = stop
+
+        def close(self):
+            pass
+
+    made = []
+    monkeypatch.setattr(sd, "query_devices", lambda *a: {"default_samplerate": 48000, "max_input_channels": 1})
+    monkeypatch.setattr(sd, "InputStream", lambda **k: made.append(FakeInput(**k)) or made[-1])
+    window.open_recorder()
+    d = window._recorder
+    d.play_along.setChecked(False)
+    d._toggle()
+    end = time.time() + 6
+    while time.time() < end and d.rec is not None:
+        if made:
+            made[-1].feed(4800)
+        QTest.qWait(100)
+    d._toggle()
+    d.close()
+    s = window.doc.project.sounds[-1]
+    assert s.path and s.name == "Voice"
+    from varikal.media import probe
+    assert probe.probe(s.path).duration > 1
+
+
+def test_tour_walks_and_skips(window):
+    from varikal.ui.tour import Tour, chapters
+    for name, (_, steps) in chapters(window).items():
+        tour = Tour(window, steps)
+        for i in range(len(steps)):
+            assert tour.i == i and tour.rect().contains(tour.card.geometry()), (name, i)
+            assert not tour.hole.isNull(), f"{name}: step {i + 1} points at nothing"
+            tour.go(1)
+    left = []
+    tour = Tour(window, chapters(window)["Colour"][1])
+    tour.ended.connect(lambda: left.append(True))
+    tour.skip.click()
+    assert left
+
+
+def test_title_bar_buttons(window):
+    from varikal.ui import theme
+    window.toggle_dark()
+    assert theme.dark
+    window.toggle_dark()
+    assert not theme.dark
+    window.toggle_maximised()
+    assert window.isMaximized()
+    window.toggle_maximised()
+    assert not window.isMaximized()
+    assert "Varikal" in window.windowTitle() and window.title_bar.name.text() != ""
+
+
+def test_youtube_rules():
+    from varikal.ui.youtube import checks, draft
+    fine = lambda *a: all(ok for ok, _ in checks(*a))
+    assert fine("short", (1080, 1920), 45) and fine("long", (1920, 1080), 45) and fine("long", (1080, 1920), 400)
+    assert not fine("short", (1080, 1920), 90)          # copyright claims over a minute
+    assert not fine("short", (1080, 1920), 181) and not fine("short", (1920, 1080), 30)
+    assert not fine("long", (1080, 1920), 60)           # would become a Short
+    title, text, tags = draft("short", "x" * 200, "ta", [Cue.from_words([Word("kaadhal", 0, 1)])])
+    assert len(title) == 100 and "#shorts" in text and "tanglish" in tags
+
+
+def test_youtube_dialog_saves_a_short(window):
+    from varikal.media.probe import probe
+    from varikal.ui.youtube import YouTubeDialog
+    fill(window)
+    d = YouTubeDialog(window.doc, window.player, window)
+    d.show()
+    d.kind.set("short")
+    d.kind.changed.emit("short")
+    d.shape.set("1:1")
+    d.sharp.setChecked(False)
+    d.srt.setChecked(True)
+    d.start.setValue(1.0)
+    d.end.setValue(4.0)
+    d._start()
+    wait(lambda: d.thread_ is None, 60)
+    info = probe(d.saved_to)
+    assert (info.width, info.height) == (1080, 1080) and info.duration == pytest.approx(3.0, abs=0.1)
+    srt = open(d.saved_to[:-4] + ".srt", encoding="utf-8").read()
+    assert "00:00:01,000 --> 00:00:02,200" in srt       # the caption at 2.0 s, one second earlier
+    d.close()
+
+
+def test_save_a_still(window, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+    out = tmp_path / "still.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    window.save_still()
+    m = window.doc.media
+    assert QImage(str(out)).size().toTuple() == (m.width, m.height)

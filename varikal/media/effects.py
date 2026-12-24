@@ -32,6 +32,11 @@ def stretch(audio: np.ndarray, fx: AudioFx, rate: int = RATE) -> np.ndarray:
     return pb.time_stretch(audio, rate, stretch_factor=fx.tempo, pitch_shift_in_semitones=fx.pitch)
 
 
+def limiter(ceiling: float = -1.0) -> pb.Compressor:
+    """Holds peaks down. Not ``pb.Limiter``, which also makes everything about 5 dB louder."""
+    return pb.Compressor(ceiling, ratio=60, attack_ms=0.05, release_ms=100)
+
+
 def build_chain(fx: AudioFx) -> pb.Pedalboard:
     plugins: list = []
     if not fx.enabled:
@@ -57,7 +62,7 @@ def build_chain(fx: AudioFx) -> pb.Pedalboard:
     if fx.gain:
         plugins.append(pb.Gain(fx.gain))
     if fx.limiter and plugins:
-        plugins.append(pb.Limiter(threshold_db=-1.0, release_ms=100))
+        plugins.append(limiter())
     return pb.Pedalboard(plugins)
 
 

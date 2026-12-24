@@ -4,16 +4,18 @@ Karaoke-style captions for Malayalam, Tamil and Hindi songs, written in English 
 (Manglish, Tanglish, Hinglish), timed word by word and burned into your video.
 It transliterates; it never translates. *Varikal* (വരികൾ) means "lyrics".
 
-Everything runs on your computer. The internet is used only to download each speech model once.
+Everything runs on your computer. The internet is used only to download the speech tools and each speech model once.
 
 ## Install
 
-You need Python 3.10 to 3.13 and about 15 GB of free space for the speech tools and models.
+**Windows 10 or 11:** run `Varikal-Setup-1.1.0.exe`. Python is included and no administrator password is needed.
+The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
+The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
+(about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.
 
-**Windows:** double-click `install.bat`, then `run.bat`. The installer ends by saying whether your
-graphics card is ready. If it asks for a newer driver, update it and run the installer again.
+**Windows, from the source:** install Python 3.10 to 3.13, double-click `install.bat`, then `run.bat`.
 
-**macOS or Linux:**
+**macOS or Linux:** with Python 3.10 to 3.13,
 
 ```bash
 ./install.sh
@@ -33,7 +35,7 @@ separating vocals, timing lyrics and training; recognising words runs on the pro
    - *You have them:* paste them in either script and press **Time these lyrics**. This is the most accurate way.
      Tick *Only part of the song is sung* if you pasted more than is sung.
    - *You do not:* press **Write down the lyrics**, then correct what was misheard.
-3. **Fix words** by double-clicking a caption. Words with a yellow underline are the ones to check.
+3. **Fix words** by double-clicking a caption. Words with an orange underline are the ones to check.
 4. **Fix timing** by dragging captions or single words in the timeline, or use **Tap to sync** and press Space on each word.
 5. **Style it.** Drag the caption in the preview to move it, its corner to resize it, its sides to change where lines
    wrap. Pick a look and a karaoke effect on the right.
@@ -47,6 +49,23 @@ separating vocals, timing lyrics and training; recognising words runs on the pro
 
 Burning text into a video means the picture has to be encoded again, so "no compression" is only literally true of
 Lossless. Unedited sound is copied without re-encoding whenever the file type allows it. Instagram compresses every upload itself.
+
+## Line up sound and picture
+
+The picture and every sound are clips in the timeline. Drag one sideways, or type its exact start in **Sound > Sync**.
+**Record** adds a microphone take, **Add sound** adds a studio version or music, and *Match to the original sound*
+lines up two recordings of the same performance by itself. Captions follow the sound they were made from.
+
+## Colour, curves and shape
+
+Right-click the picture for brightness, contrast, warmth, RGB curves, vignette, ready-made looks and video shape.
+The preview uses the same filters as the saved video.
+
+## YouTube
+
+**YouTube** checks length and shape for a normal video or a Short, sets the loudness to -14 LUFS, can enlarge the picture and
+writes a title, description and tags to edit. It then opens YouTube's upload page. It does not upload by itself: that needs
+a Google developer key and access to your channel.
 
 ## Editing the timing in a text editor
 
@@ -94,6 +113,9 @@ Training the Tiny model on 71 short Hindi clips took it from 48% to 26% on clips
 | Left, Right | One frame; with Shift, one second |
 | Up, Down | Previous or next caption |
 | S, M, A | Split, join, add |
+| R | Record |
+| Ctrl + U | YouTube |
+| F1 | Tutorial |
 | Ctrl + wheel | Zoom the timeline |
 | Shift + Z | Show the whole song |
 | Alt while dragging | No snapping in the preview |
@@ -104,13 +126,17 @@ Training the Tiny model on 71 short Hindi clips took it from 48% to 26% on clips
 varikal/
   core/     project model, timed-lyrics formats, splitting into captions
   text/     romaniser, spelling learner, phonetic comparison
-  media/    probing, decoding, playback, audio effects, export
+  media/    probing, decoding, playback, recording, mixing, colour, loudness, export
   render/   the caption painter shared by preview and export
   ml/       vocal separation, recognition, alignment, training
   jobs/     background worker process and its launcher
-  ui/       window, timeline, preview, panels, dialogs
+  ui/       window, timeline, preview, panels, dialogs, tour
+packaging/  builds the Windows installer, on Linux or in WSL
+tools/      draws the app icon
 tests/
 ```
+
+If the app ever fails to start, the reason is in `varikal.log` (see `core/paths.py` for the folder).
 
 Run the tests with `pip install -r requirements-dev.txt`, then `pytest -n 4`.
 
@@ -118,5 +144,5 @@ Run the tests with `pip install -r requirements-dev.txt`, then `pytest -n 4`.
 
 - The lyric aligner (Meta's MMS) is licensed **CC BY-NC 4.0**, for non-commercial use. If you earn money from the
   videos, check whether that covers you. Without it, use Tap to sync.
-- The audio effects library, pedalboard, is GPL-3.0. That matters only if you distribute the app.
+- The audio effects library, pedalboard, is GPL-3.0. That matters only if you pass the app or its installer on to others.
 - The bundled fonts are under the SIL Open Font License. "Varikal UI" is Quicksand at three fixed weights with equal-width digits, renamed as its licence asks.

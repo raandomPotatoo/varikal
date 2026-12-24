@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QProcess, QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
                                QRadioButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
@@ -19,6 +19,7 @@ from ..jobs.runner import Job
 from ..media.export import QUALITIES, ExportOptions, ExportThread
 from ..media.probe import AUDIO_TYPES, VIDEO_TYPES
 from ..ml import models
+from .chrome import SoftDialog, ask
 from .document import Document
 from .widgets import Segmented, SoftProgress, button, label, labelled
 
@@ -33,20 +34,17 @@ def reveal(path: str):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 
-class ExportDialog(QDialog):
+class ExportDialog(SoftDialog):
     def __init__(self, doc: Document, parent=None):
-        super().__init__(parent)
+        super().__init__("Save video", parent)
         self.doc, self.thread_, self.saved_to = doc, None, ""
-        self.setWindowTitle("Save video")
-        self.setMinimumWidth(500)
+        self.setMinimumWidth(540)
         prefs = QSettings()
-        col = QVBoxLayout(self)
-        col.setContentsMargins(22, 20, 22, 18)
-        col.setSpacing(10)
-        col.addWidget(label("Save video", "title"))
+        col = self.body
         self.choices: dict[str, QRadioButton] = {}
         for key, (name, text) in QUALITIES.items():
             r = QRadioButton(name)
+            r.setToolTip(text)
             r.toggled.connect(self._suggest)
             self.choices[key] = r
             col.addWidget(r)
@@ -60,8 +58,9 @@ class ExportDialog(QDialog):
         row = QHBoxLayout()
         self.path = QLineEdit()
         self.path.setAccessibleName("Save as")
+        self.path.setToolTip("Where the finished video goes. Your original is never overwritten")
         row.addWidget(self.path, 1)
-        row.addWidget(button("Choose…", self._browse))
+        row.addWidget(button("Choose…", self._browse, tip="Pick a folder and name"))
         col.addSpacing(6)
         col.addLayout(row)
         self.bar = SoftProgress()
@@ -75,9 +74,9 @@ class ExportDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch(1)
         self.close_button = button("Close", self.reject)
-        self.show_button = button("Show in folder", lambda: reveal(self.saved_to))
+        self.show_button = button("Show in folder", lambda: reveal(self.saved_to), tip="Open the folder with the finished video")
         self.show_button.hide()
-        self.go = button("Save video", self._start, primary=True)
+        self.go = button("Save video", self._start, primary=True, tip="Burn the captions in and save")
         for b in (self.close_button, self.show_button, self.go):
             row.addWidget(b)
         col.addLayout(row)
@@ -162,18 +161,14 @@ class ExportDialog(QDialog):
         super().reject()
 
 
-class TrainDialog(QDialog):
+class TrainDialog(SoftDialog):
     """Teach the app: songs to learn from, models made here, spellings learned."""
 
     def __init__(self, doc: Document, options: dict, parent=None):
-        super().__init__(parent)
+        super().__init__("Teach Varikal", parent)
         self.doc, self.options, self.job = doc, options, None
-        self.setWindowTitle("Teach Varikal")
-        self.resize(680, 600)
-        col = QVBoxLayout(self)
-        col.setContentsMargins(22, 20, 22, 18)
-        col.setSpacing(10)
-        col.addWidget(label("Teach Varikal", "title"))
+        self.resize(720, 660)
+        col = self.body
         self.tabs = QTabWidget()
         self.tabs.addTab(self._songs_tab(), "Train on songs")
         self.tabs.addTab(self._models_tab(), "Your models")
@@ -188,7 +183,7 @@ class TrainDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch(1)
         self.close_button = button("Close", self.reject)
-        self.go = button("Start training", self._start, primary=True)
+        self.go = button("Start training", self._start, primary=True, tip="Train on these songs now. This can take hours without a graphics card")
         row.addWidget(self.close_button)
         row.addWidget(self.go)
         col.addLayout(row)
@@ -221,20 +216,22 @@ class TrainDialog(QDialog):
         col.addWidget(label("Add songs as video or sound files, each with its lyrics in a text file. Lyrics may be in "
                             "English letters or the original script, timed or not. Everything stays on this computer.",
                             "muted", True))
-        self.language = Segmented(LANGUAGES)
+        self.language = Segmented(LANGUAGES, {k: f"Teach {v} songs" for k, v in LANGUAGES.items()})
         self.language.set(self.doc.project.language)
         self.language.changed.connect(lambda _: self._count())
         col.addWidget(self.language)
         self.songs = self._table("Song", "Lyrics")
         self.songs.setMinimumHeight(130)
+        self.songs.setToolTip("Double-click a song to choose other lyrics for it")
         self.songs.cellDoubleClicked.connect(self._change_lyrics)
         col.addWidget(self.songs, 1)
         row = QHBoxLayout()
-        row.addWidget(button("Add songs…", self._add_songs))
-        row.addWidget(button("Remove", self._remove_song))
+        row.addWidget(button("Add songs…", self._add_songs, tip="Choose songs; each needs its lyrics in a text file"))
+        row.addWidget(button("Remove", self._remove_song, tip="Take the selected songs off the list"))
         row.addStretch(1)
         col.addLayout(row)
         self.corrections = QCheckBox()
+        self.corrections.setToolTip("Your own corrections are the best lessons")
         self.corrections.setChecked(True)
         col.addWidget(self.corrections)
         self.count = label("", "muted", True)
@@ -244,12 +241,14 @@ class TrainDialog(QDialog):
                           "large-v3-turbo": "Large turbo, wants a GPU with 12 GB"}.items():
             self.base.addItem(text, key)
         self.base.setAccessibleName("Model to train")
+        self.base.setToolTip("Larger models hear better but need more memory")
         col.addWidget(labelled("Model", self.base))
         self.rounds = QComboBox()
         for n, text in {3: "Quick, 3 rounds", 6: "Normal, 6 rounds", 12: "Thorough, 12 rounds"}.items():
             self.rounds.addItem(text, n)
         self.rounds.setCurrentIndex(1)
         self.rounds.setAccessibleName("Training length")
+        self.rounds.setToolTip("More rounds help when there are many songs, and take longer")
         col.addWidget(labelled("Length", self.rounds))
         return w
 
@@ -367,9 +366,9 @@ class TrainDialog(QDialog):
         self.models = self._table("Model", "Clips", "Wrong letters before", "after", "In use")
         col.addWidget(self.models, 1)
         row = QHBoxLayout()
-        row.addWidget(button("Use this model", lambda: self._set_model(True)))
-        row.addWidget(button("Stop using it", lambda: self._set_model(False)))
-        row.addWidget(button("Delete", self._delete_model))
+        row.addWidget(button("Use this model", lambda: self._set_model(True), tip="Listen with the selected model from now on"))
+        row.addWidget(button("Stop using it", lambda: self._set_model(False), tip="Go back to the ready-made model"))
+        row.addWidget(button("Delete", self._delete_model, tip="Delete the selected model from this computer"))
         row.addStretch(1)
         col.addLayout(row)
         self._fill_models()
@@ -396,9 +395,7 @@ class TrainDialog(QDialog):
 
     def _delete_model(self):
         if path := self._model_path():
-            from PySide6.QtWidgets import QMessageBox
-            if QMessageBox.question(self, "Delete model", "Delete this model? The training clips are kept.") \
-                    == QMessageBox.StandardButton.Yes:
+            if ask(self, "Delete model", "Delete this model? The training clips are kept.", "Delete", "Keep"):
                 models.remove(path)
                 self._fill_models()
 
@@ -410,8 +407,8 @@ class TrainDialog(QDialog):
         self.words = self._table("Heard", "You write")
         col.addWidget(self.words, 1)
         row = QHBoxLayout()
-        row.addWidget(button("Forget selected", self._forget))
-        row.addWidget(button("Forget everything", self._forget_all))
+        row.addWidget(button("Forget selected", self._forget, tip="Remove the selected spellings"))
+        row.addWidget(button("Forget everything", self._forget_all, tip="Remove every learned spelling"))
         row.addStretch(1)
         col.addLayout(row)
         self._fill_words()
@@ -438,9 +435,7 @@ class TrainDialog(QDialog):
         self._fill_words()
 
     def _forget_all(self):
-        from PySide6.QtWidgets import QMessageBox
-        if QMessageBox.question(self, "Forget spellings", "Forget every spelling the app has learned?") \
-                == QMessageBox.StandardButton.Yes:
+        if ask(self, "Forget spellings", "Forget every spelling the app has learned?", "Forget all", "Keep"):
             self.doc.learner.reset()
             self.doc.learner.save()
             self._fill_words()

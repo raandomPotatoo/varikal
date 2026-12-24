@@ -227,6 +227,81 @@ class AudioFx:
 
 
 @dataclass
+class Sound:
+    """One sound clip: the video's own, a recording, or a file that was added."""
+
+    path: str = ""               # empty means the sound inside the project's video
+    offset: float = 0.0          # where the clip begins on the project's clock
+    gain: float = 0.0            # dB
+    muted: bool = False
+    name: str = "Original"
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Sound":
+        return cls(**_known(cls, d))
+
+
+def _straight() -> dict[str, list[list[float]]]:
+    return {c: [[0.0, 0.0], [1.0, 1.0]] for c in ("rgb", "r", "g", "b")}
+
+
+@dataclass
+class Grade:
+    """Picture adjustments. Everything runs from -100 to 100 with 0 as untouched."""
+
+    enabled: bool = True
+    brightness: float = 0.0
+    contrast: float = 0.0
+    highlights: float = 0.0
+    shadows: float = 0.0
+    saturation: float = 0.0
+    warmth: float = 0.0
+    tint: float = 0.0            # negative is greener, positive is pinker
+    sharpness: float = 0.0       # 0..100
+    vignette: float = 0.0        # negative lightens the edges
+    vignette_size: float = 50.0  # 0..100, how much of the middle stays clear
+    curves: dict = field(default_factory=_straight)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Grade":
+        return cls(**_known(cls, d))
+
+    def __post_init__(self):
+        self.curves = {**_straight(), **(self.curves or {})}
+
+    def is_neutral(self) -> bool:
+        return not self.enabled or (self.curves == _straight() and not any([
+            self.brightness, self.contrast, self.highlights, self.shadows, self.saturation,
+            self.warmth, self.tint, self.sharpness, self.vignette]))
+
+
+SHAPES = {"original": 0.0, "9:16": 9 / 16, "4:5": 4 / 5, "1:1": 1.0, "16:9": 16 / 9}
+
+
+@dataclass
+class Frame:
+    """The shape of the finished video and how the picture sits in it."""
+
+    shape: str = "original"
+    fill: str = "crop"           # crop | blur | black
+    pan: float = 0.5             # which part a crop keeps: 0 is left or top, 1 is right or bottom
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Frame":
+        return cls(**_known(cls, d))
+
+    def size(self, w: int, h: int) -> tuple[int, int]:
+        """The finished size for a ``w`` by ``h`` video. The shorter side is kept."""
+        ratio = SHAPES.get(self.shape, 0.0)
+        if not ratio or not w or not h or abs(w / h - ratio) < 0.004:
+            return w, h
+        short = min(w, h)
+        a, b = (short, short / ratio) if ratio < 1 else (short * ratio, short)
+        return round(a / 2) * 2, round(b / 2) * 2
+
+
+@dataclass
 class Project:
     video: str = ""
     language: str = "ml"
@@ -234,6 +309,10 @@ class Project:
     cues: list[Cue] = field(default_factory=list)
     style: Style = field(default_factory=Style)
     fx: AudioFx = field(default_factory=AudioFx)
+    grade: Grade = field(default_factory=Grade)
+    frame: Frame = field(default_factory=Frame)
+    video_offset: float = 0.0    # where the picture begins on the project's clock
+    sounds: list[Sound] = field(default_factory=lambda: [Sound(id="original")])
     path: str = ""    # where the project itself is saved; not stored inside it
 
     def sort(self) -> None:
@@ -245,6 +324,36 @@ class Project:
     def cues_at(self, t: float) -> list[Cue]:
         return [c for c in self.cues if c.start <= t < c.end]
 
+    # --- clips -----------------------------------------------------------
+    def sound(self, sound_id: str) -> Sound | None:
+        return next((s for s in self.sounds if s.id == sound_id), None)
+
+    def file_of(self, s: Sound) -> str:
+        return s.path or self.video
+
+    def heard(self) -> list[Sound]:
+        return [s for s in self.sounds if not s.muted]
+
+    def sung(self) -> Sound | None:
+        """The sound the lyrics belong to: the first one that can be heard."""
+        return next(iter(self.heard()), None) or next(iter(self.sounds), None)
+
+    def length(self, info) -> float:
+        """How long the timeline is: to the end of the picture, or of the sound when there is none."""
+        if info is None:
+            return 0.0
+        start = self.video_offset if info.has_video else next((s.offset for s in self.sounds if not s.path), 0.0)
+        return max(0.0, start + info.duration)
+
+    def saved_range(self, info) -> tuple[float, float]:
+        """The part of the timeline that has a picture, which is what gets saved."""
+        return max(0.0, self.video_offset), self.length(info)
+
+    def sound_is_original(self) -> bool:
+        """True when what is heard is exactly the video's own sound, still in step with it."""
+        on = self.heard()
+        return len(on) == 1 and not on[0].path and not on[0].gain and abs(on[0].offset - self.video_offset) < 5e-4
+
     # --- storage ---------------------------------------------------------
     @property
     def lyrics_path(self) -> Path | None:
@@ -254,7 +363,11 @@ class Project:
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("path")
-        d["format"] = 1
+        d["format"] = 2
+        here = Path(self.path).parent if self.path else None
+        for s in d["sounds"]:       # recordings live beside the project, so remember them by name
+            if s["path"] and here and Path(s["path"]).parent == here:
+                s["path"] = Path(s["path"]).name
         if self.path and self.video:
             try:
                 d["video_relative"] = os.path.relpath(self.video, Path(self.path).parent)
@@ -283,8 +396,16 @@ class Project:
             moved = (path.parent / rel).resolve()  # project folder was moved as a whole
             if moved.exists():
                 video = str(moved)
+        sounds = [Sound.from_dict(s) for s in d.get("sounds", [])] or [Sound(id="original")]
+        for s in sounds:
+            if s.path and not Path(s.path).is_absolute():
+                s.path = str(path.parent / s.path)
         return cls(
             video=video,
+            sounds=sounds,
+            grade=Grade.from_dict(d.get("grade", {})),
+            frame=Frame.from_dict(d.get("frame", {})),
+            video_offset=float(d.get("video_offset", 0.0)),
             language=d.get("language", "ml"),
             lyrics=d.get("lyrics", ""),
             cues=[Cue.from_dict(c) for c in d.get("cues", [])],

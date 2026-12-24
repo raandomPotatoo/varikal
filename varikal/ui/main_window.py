@@ -2,34 +2,43 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QMainWindow,
+                               QMenu, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME
+from .. import APP_NAME, __version__
 from ..core import lyricfile
 from ..core.lyricfile import LyricFileError, clock
-from ..core.model import Cue, Project
+from ..core.model import SHAPES, Cue, Grade, Project
 from ..core.paths import projects_dir
 from ..core.segment import merge_cues, split_cue
 from ..jobs.runner import Job
 from ..media import audio
+from ..media.grade import PRESETS as LOOKS
+from ..media.grade import Grader
+from ..media.mix import mix
 from ..media.player import Player
 from ..media.probe import AUDIO_TYPES, VIDEO_TYPES, MediaError, MediaInfo, probe
-from ..media.video import PreviewReader, ThumbnailMaker
+from ..media.video import FrameReader, PreviewReader, ThumbnailMaker, to_qimage
 from . import theme
+from .chrome import FramelessMixin, SoftDialog, ask
 from .dialogs import ExportDialog, TrainDialog
 from .document import Document
 from .inspector import Inspector
 from .lyrics_panel import LyricsPanel
 from .preview import Preview
+from .record_dialog import RecordDialog
+from .setup_dialog import SetupDialog, speech_ready
 from .tapsync import TapSync
 from .timeline import Timeline
-from .widgets import Card, RingButton, SoftProgress, SoftSlider, ToolStrip, button, tool
+from .tour import HelpDialog, Tour
+from .widgets import Card, RingButton, SoftProgress, SoftSlider, ToolStrip, button, dress_mark, label, tool
+from .youtube import YouTubeDialog
 
 MEDIA_FILTER = "Video or sound (" + " ".join("*" + e for e in VIDEO_TYPES + AUDIO_TYPES) + ")"
 
@@ -50,15 +59,33 @@ class _AudioLoader(QThread):
             self.failed.emit(str(e))
 
 
-class MainWindow(QMainWindow):
+class _Transport(QWidget):
+    """The playback bar. It may be narrower than its controls, which are then hidden one by one."""
+
+    def __init__(self, fit):
+        super().__init__()
+        self._fit = fit
+        self.setMinimumWidth(370)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit(e.size().width())
+
+
+class MainWindow(FramelessMixin, QMainWindow):
     def __init__(self):
         super().__init__()
+        self.setup_frame()
         self.doc = Document(self)
         self.player = Player(self)
         self.reader: PreviewReader | None = None
         self.thumbs: ThumbnailMaker | None = None
         self.job: Job | None = None
         self._loaders: list[_AudioLoader] = []
+        self._tracks: dict[str, np.ndarray] = {}        # decoded sound of every clip, by path
+        self._recorder: RecordDialog | None = None
+        self._tour: Tour | None = None
+        self._short_time = False
         self.actions_: dict[str, QAction] = {}
         self.setWindowTitle(APP_NAME)
         self.resize(1440, 900)
@@ -66,7 +93,7 @@ class MainWindow(QMainWindow):
 
         self.preview = Preview(self.doc)
         self.lyrics = LyricsPanel(self.doc)
-        self.inspector = Inspector(self.doc)
+        self.inspector = Inspector(self.doc, self.player)
         self.timeline = Timeline(self.doc)
         self.tapsync = TapSync(self.doc, self.player)
         self._build_actions()
@@ -78,6 +105,9 @@ class MainWindow(QMainWindow):
         geometry = QSettings().value("window/geometry")
         if geometry:
             self.restoreGeometry(geometry)
+        self._check_hardware()
+
+    def _check_hardware(self):
         self._hardware = Job("hardware", self)
         self._hardware.done.connect(self.lyrics.set_hardware)
         self._hardware.failed.connect(lambda _: self.lyrics.set_hardware({}))
@@ -87,7 +117,7 @@ class MainWindow(QMainWindow):
     def _action(self, key, text, icon, fn, keys=(), tip="", checkable=False) -> QAction:
         a = QAction(text, self)
         if icon:
-            a.setIcon(theme.icon(icon, theme.TEXT))
+            theme.dress(a, icon)
         keys = [keys] if isinstance(keys, (str, QKeySequence.StandardKey)) else list(keys)
         a.setShortcuts([QKeySequence(k) for k in keys])
         shown = f" ({a.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})" if keys else ""
@@ -117,8 +147,23 @@ class MainWindow(QMainWindow):
         A("merge", "Join", "merge", self.merge, "M", "Join the selected captions")
         A("delete", "Delete", "trash", self.delete, [K.Delete, "Backspace"], "Delete the selected captions")
         A("text", "Text file", "text", self.open_text_file, "Ctrl+E", "Edit the timed lyrics in your text editor")
+        A("setup", "Set up speech tools…", "", self.set_up_speech)
         A("learn", "Teach", "learn", self.open_training, "", "Train on your songs and review learned spellings")
         A("export", "Save video", "export", self.open_export, "Ctrl+R", "Burn the captions into the video")
+        A("youtube", "YouTube", "youtube", self.open_youtube, "Ctrl+U",
+          "Prepare a normal video or a Short for YouTube")
+        A("record", "Record", "mic", self.open_recorder, "R", "Record a microphone over the video")
+        A("add_sound", "Add sound", "music", self.inspector.clips.choose, "", "Add a studio version, music or a voice-over")
+        A("sync", "Sync", "sync", lambda: self.inspector.show_page("Sync"), "", "Line up sound and picture by the second")
+        A("colour", "Colour", "palette", lambda: self.inspector.show_page("Colour"), "", "Brightness, colour curves and vignette")
+        A("effects", "Sound effects", "", lambda: self.inspector.show_page("Effects"))
+        A("shape", "Video shape", "", lambda: self.inspector.show_page("Shape"))
+        A("still", "Save this moment as a picture…", "camera", self.save_still)
+        A("compare", "Show the original picture", "", self._compare, "", checkable=True)
+        A("safe", "Shade what Instagram covers", "", lambda: self.safe_button.click(), checkable=True)
+        A("tutorial", "Tutorial", "help", self.open_help, "F1")
+        A("shortcuts", "Keyboard shortcuts", "", self.open_shortcuts)
+        A("about", f"About {APP_NAME}", "", self.open_about)
         A("import_lyrics", "Import timed lyrics…", "", self.import_lyrics)
         A("export_srt", "SRT subtitles…", "", lambda: self.export_lyrics("srt"))
         A("export_lrc", "LRC lyrics…", "", lambda: self.export_lyrics("lrc"))
@@ -139,24 +184,31 @@ class MainWindow(QMainWindow):
 
         menus = {
             "File": ["new", "open", None, "save", "save_as", None, "import_lyrics", "export_srt", "export_lrc", "text", None,
-                     "export", None, "quit"],
+                     "export", "youtube", None, "quit"],
             "Edit": ["undo", "redo", None, "select_all", "add", "split", "merge", "delete"],
-            "Lyrics": ["paste", "align", "transcribe", "tap", None, "learn"],
+            "Lyrics": ["paste", "align", "transcribe", "tap", None, "learn", "setup"],
+            "Sound": ["record", "add_sound", None, "sync", "effects"],
+            "Picture": ["colour", "shape", None, "compare", "safe", "still"],
             "Playback": ["play", "back", "forward", "back_s", "forward_s", "previous", "next", "start", "end"],
             "View": ["zoom_in", "zoom_out", "fit"],
+            "Help": ["tutorial", "shortcuts", None, "about"],
         }
         for name, keys in menus.items():
-            menu = self.menuBar().addMenu(name)
+            menu = self._menu(self.title_bar.menus.addMenu(name))
             for k in keys:
                 menu.addSeparator() if k is None else menu.addAction(self.actions_[k])
 
-        bar = ToolStrip("Tools")
+            if name == "View":
+                menu.addSeparator()
+                self._theme_menu(menu)
+
+        bar = self.bar = ToolStrip("Tools")
         bar.setMovable(False)
         bar.setIconSize(QSize(20, 20))
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         for k in ["new", "open", "save", None, "undo", "redo", None, "paste", "align", "transcribe", "tap", None,
-                  "add", "split", "merge", "delete", "text", None, "learn"]:
+                  "add", "split", "merge", "delete", None, "record", "add_sound", "sync", "colour", None, "learn"]:
             if k is None:
                 bar.addSeparator()
             else:
@@ -166,10 +218,35 @@ class MainWindow(QMainWindow):
         spacer.setStyleSheet("background: transparent")
         bar.addWidget(spacer)
         self.export_button = button("Save video", self.open_export, primary=True, tip=self.actions_["export"].toolTip())
+        self.youtube_button = button("YouTube", self.open_youtube, tip=self.actions_["youtube"].toolTip())
+        bar.addWidget(self.youtube_button)
         bar.addWidget(self.export_button)
         for b in bar.findChildren(QToolButton):
             b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.addToolBar(bar)
+        self._full_bar = bar.sizeHint().width()
+
+    @staticmethod
+    def _menu(menu: QMenu) -> QMenu:
+        """Round corners need a window without the system's own square shadow."""
+        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        menu.setToolTipsVisible(True)
+        return menu
+
+    def _theme_menu(self, menu: QMenu):
+        group, now = QActionGroup(self), QSettings().value("theme", "light", str)
+        self.theme_actions = {}
+        for mode, text in (("light", "Light"), ("dark", "Dark"), ("system", "Same as this computer")):
+            a = QAction(text, self, checkable=True)
+            a.setChecked(mode == now)
+            a.triggered.connect(lambda _=False, m=mode: self.set_theme(m))
+            group.addAction(a)
+            menu.addAction(a)
+            self.theme_actions[mode] = a
+
+    def tool_button(self, key: str) -> QWidget:
+        return self.bar.widgetForAction(self.actions_[key])
 
     def _build_layout(self):
         centre = QWidget()
@@ -183,7 +260,7 @@ class MainWindow(QMainWindow):
         for w in (Card(self.lyrics), centre, Card(self.inspector)):
             self.top.addWidget(w)
         self.top.setStretchFactor(1, 1)
-        self.top.setSizes([350, 700, 390])
+        self.top.setSizes([345, 690, 400])
         self.top.setChildrenCollapsible(False)
 
         lower = QWidget()
@@ -206,7 +283,7 @@ class MainWindow(QMainWindow):
         self.toast = QLabel(self)
         self.toast.setWordWrap(True)
         self.toast.setObjectName("toast")
-        shade = QGraphicsDropShadowEffect(self.toast, blurRadius=26, color=theme.alpha("#5F7FA6", 130))
+        shade = QGraphicsDropShadowEffect(self.toast, blurRadius=26, color=theme.alpha("#2B3A55", 110))
         shade.setOffset(3, 5)
         self.toast.setGraphicsEffect(shade)
         self.toast.hide()
@@ -214,12 +291,11 @@ class MainWindow(QMainWindow):
         self._toast_timer.timeout.connect(self.toast.hide)
 
     def _transport(self) -> QWidget:
-        w = QWidget()
+        w = _Transport(self._fit_transport)
         w.setObjectName("panel")
         row = QHBoxLayout(w)
         row.setContentsMargins(14, 0, 14, 0)
         self.time_label = QLabel()
-        self.time_label.setMinimumWidth(150)
         self.play_button = tool("play", "Play (Space)", self.player.toggle, kind=RingButton)
         self.loop_button = tool("loop", "Repeat the selected captions", self._set_loop, checkable=True, raised=True)
         self.safe_button = tool("phone", "Shade the parts Instagram covers with its own buttons",
@@ -233,8 +309,7 @@ class MainWindow(QMainWindow):
         self.volume.setToolTip("Listening volume. Does not change the saved video")
         self.volume.setAccessibleName("Listening volume")
         self.volume.valueChanged.connect(lambda v: setattr(self.player, "volume", v / 100))
-        speaker = QLabel()
-        speaker.setPixmap(theme.pixmap("volume", theme.MUTED, 18))
+        speaker = self.speaker = dress_mark("volume")
         row.addWidget(self.time_label)
         row.addStretch(1)
         row.addWidget(tool("prev", "Previous caption (Up)", lambda: self.jump(-1), raised=True))
@@ -248,6 +323,15 @@ class MainWindow(QMainWindow):
         row.addWidget(self.volume)
         return w
 
+    def _fit_transport(self, width: int):
+        """The least needed controls leave first when the window is narrow."""
+        self.volume.setVisible(width > 640)
+        self.speaker.setVisible(width > 640)
+        self._short_time = width <= 520
+        self.time_label.setMinimumWidth(72 if self._short_time else 150)
+        self.safe_button.setVisible(width > 440)
+        self._show_time(self.player.position())
+
     def _job_bar(self) -> QWidget:
         self.job_panel = QFrame()
         self.job_panel.setObjectName("panel")
@@ -258,7 +342,7 @@ class MainWindow(QMainWindow):
         self.job_bar.setRange(0, 1000)
         row.addWidget(self.job_text)
         row.addWidget(self.job_bar, 1)
-        row.addWidget(button("Stop", lambda: self.job and self.job.stop()))
+        row.addWidget(button("Stop", lambda: self.job and self.job.stop(), tip="Stop this work. Your captions stay as they are"))
         self.job_panel.hide()
         return self.job_panel
 
@@ -269,6 +353,16 @@ class MainWindow(QMainWindow):
         self.player.processing.connect(self.inspector.set_processing)
         d.fx_changed.connect(lambda: self.player.set_fx(d.project.fx))
         d.fx_changed.connect(lambda: self._show_time(self.player.position()))
+        d.fx_changed.connect(self.inspector.scope_.sound_changed)
+        d.grade_changed.connect(self._regrade)
+        d.clips_changed.connect(self._clips_changed)
+        self.preview.menu_requested.connect(self._picture_menu)
+        self.preview.pictured.connect(self.inspector.colour.picture)
+        self.inspector.page_changed.connect(lambda _: self.inspector.colour.picture(self.preview.image))
+        self.inspector.clips.record.connect(self.open_recorder)
+        self.player.moved.connect(lambda _: self.inspector.scope_.tick())
+        v.menu_requested.connect(self._timeline_menu)
+        v.clip_opened.connect(lambda _: self.inspector.show_page("Sync"))
         d.history_changed.connect(self._update_actions)
         d.selection_changed.connect(self._update_actions)
         d.selection_changed.connect(self._set_loop)
@@ -289,6 +383,12 @@ class MainWindow(QMainWindow):
         self.preview.text_requested.connect(self.lyrics.edit_cue)
         self.tapsync.finished.connect(self._update_actions)
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "bar"):        # names under the icons only while there is room for all of them
+            style = Qt.ToolButtonStyle
+            self.bar.setToolButtonStyle(style.ToolButtonTextUnderIcon if self.width() >= self._full_bar else style.ToolButtonIconOnly)
+
     # --- feedback -----------------------------------------------------------
     def notify(self, text: str, seconds: float = 0):
         self.toast.setText(text)
@@ -303,6 +403,7 @@ class MainWindow(QMainWindow):
     def _title(self):
         name = Path(self.doc.project.path).stem if self.doc.project.path else ""
         self.setWindowTitle(f"{name} – {APP_NAME}" if name else APP_NAME)
+        self.title_bar.name.setText(name or APP_NAME)
 
     def _update_actions(self):
         d, a = self.doc, self.actions_
@@ -320,11 +421,16 @@ class MainWindow(QMainWindow):
         for k in ("export_srt", "export_lrc", "tap"):
             a[k].setEnabled(bool(d.project.cues) and not busy)
         a["import_lyrics"].setEnabled(media)
-        a["transcribe"].setEnabled(media and d.media.has_audio and not busy)
-        a["align"].setEnabled(media and d.media.has_audio and not busy and bool(d.project.lyrics.strip()))
-        can = media and d.media.has_video and bool(d.project.cues) and not busy
-        a["export"].setEnabled(can)
-        self.export_button.setEnabled(can)
+        a["transcribe"].setEnabled(d.has_sound and not busy)
+        a["align"].setEnabled(d.has_sound and not busy and bool(d.project.lyrics.strip()))
+        picture = media and d.media.has_video
+        for k in ("export", "youtube"):
+            a[k].setEnabled(picture and not busy)
+        for k in ("still", "compare", "safe"):
+            a[k].setEnabled(picture)
+        a["add_sound"].setEnabled(media)
+        self.export_button.setEnabled(picture and not busy)
+        self.youtube_button.setEnabled(picture and not busy)
         self.lyrics.set_busy(busy)
 
     # --- opening ------------------------------------------------------------
@@ -356,8 +462,7 @@ class MainWindow(QMainWindow):
             self.tapsync.stop()
         if self.job is None:
             return True
-        if QMessageBox.question(self, "Work in progress", "The lyrics are still being worked on. Stop that?") \
-                != QMessageBox.StandardButton.Yes:
+        if not ask(self, "Work in progress", "The lyrics are still being worked on. Stop that?", "Stop it", "Keep going"):
             return False
         if self.job:
             self.job.stop()
@@ -424,26 +529,20 @@ class MainWindow(QMainWindow):
 
     def _loaded_media(self, path: str):
         info, v = self.doc.media, self.timeline.view
-        v.duration = info.duration if info else 0.0
-        v.thumbs, v.thumb_count, v.peaks = {}, 0, np.zeros(1, np.float32)
+        v.duration = self.doc.length
+        v.thumbs, v.thumb_count, v.waves, self._tracks = {}, 0, {}, {}
         self.player.load(None, v.duration, self.doc.project.fx)
         if info and info.has_video:
             self.reader = PreviewReader(info, parent=self)
             self.reader.ready.connect(self.preview.set_image)
             self.reader.failed.connect(lambda why: self.notify(f"Part of the video could not be shown. {why}"))
             self.reader.start()
-            self.reader.request(0.0)
+            self._regrade()
             v.thumb_count = max(4, min(160, int(info.duration * 1.5)))
             self.thumbs = ThumbnailMaker(info, v.thumb_count, parent=self)
             self.thumbs.ready.connect(self._thumb)
             self.thumbs.start()
-        if info and info.has_audio:
-            loader = _AudioLoader(path, self)
-            loader.done.connect(self._audio_ready)
-            loader.failed.connect(self.notify)
-            loader.finished.connect(lambda: self._loaders.remove(loader))
-            self._loaders.append(loader)
-            loader.start()
+        self._load_sounds()
         v.fit()
         self._show_time(0.0)
         self._update_actions()
@@ -452,22 +551,153 @@ class MainWindow(QMainWindow):
         self.timeline.view.thumbs[i] = img
         self.timeline.view.redraw()
 
+    # --- sound clips --------------------------------------------------------
+    def _load_sounds(self):
+        """Decode any clip that is not in memory yet, each in the background."""
+        p, info = self.doc.project, self.doc.media
+        waiting = {loader.media for loader in self._loaders}
+        for path in {p.file_of(s) for s in p.sounds if s.path or (info and info.has_audio)}:
+            if path in self._tracks or path in waiting:
+                continue
+            loader = _AudioLoader(path, self)
+            loader.done.connect(self._audio_ready)
+            loader.failed.connect(self.notify)
+            loader.finished.connect(lambda one=loader: self._loaders.remove(one))
+            self._loaders.append(loader)
+            loader.start()
+
     def _audio_ready(self, media: str, data, peaks):
-        if media != self.doc.project.video:
-            return
-        was, playing = self.player.position(), self.player.playing
-        self.player.load(data, self.doc.media.duration, self.doc.project.fx)
-        self.player.seek(was)
-        if playing:
-            self.player.play()
-        self.timeline.view.peaks = peaks
+        if media not in {self.doc.project.file_of(s) for s in self.doc.project.sounds}:
+            return              # it belonged to a project that has been closed
+        self._tracks[media] = data
+        self.timeline.view.waves[media] = peaks
+        self._remix()
         self.timeline.view.redraw()
+
+    def _remix(self):
+        p = self.doc.project
+        ready = [(self._tracks[p.file_of(s)], s.offset, s.gain) for s in p.heard() if p.file_of(s) in self._tracks]
+        self.player.swap_source(mix(ready, self.doc.length), self.doc.length)
+        self.inspector.scope_.sound_changed()
+
+    def _clips_changed(self):
+        """A clip moved. While it is being dragged only the picture follows; the sound is mixed on release."""
+        if not self.doc.dragging:
+            self._load_sounds()
+            self._remix()
+            self._update_actions()
+            self.lyrics.set_busy(self.job is not None)
+        self._moved(min(self.player.position(), self.doc.length))
+
+    def open_recorder(self):
+        if self._recorder is not None:
+            self._recorder.raise_()
+            return
+        self.player.pause()
+        self._recorder = RecordDialog(self.doc, self.player, self)
+        self._recorder.taken.connect(self._recorded)
+        self._recorder.finished.connect(self._recorder_closed)
+        self._recorder.setModal(True)
+        self._recorder.show()
+
+    def _recorder_closed(self):
+        self._recorder.deleteLater()
+        self._recorder = None
+
+    def _recorded(self, path: str, offset: float):
+        if self.doc.media is None:
+            self.new_project(path)
+        else:
+            n = sum(s.name.startswith("Voice") for s in self.doc.project.sounds) + 1
+            self.doc.add_sound(path, f"Voice {n}" if n > 1 else "Voice", offset, "Record")
+            self.inspector.show_page("Sync")
+
+    # --- picture ------------------------------------------------------------
+    def _regrade(self):
+        if self.reader:
+            grade = Grade() if self.preview.compare else self.doc.project.grade
+            self.reader.set_grade(grade, max(0.0, self.player.position() - self.doc.project.video_offset))
+
+    def _compare(self):
+        self.preview.compare = self.actions_["compare"].isChecked()
+        self._regrade()
+        self.preview.update()
+
+    def _picture_menu(self, at: QPoint):
+        if not self.doc.media or not self.doc.media.has_video:
+            return
+        a, menu = self.actions_, self._menu(QMenu(self))
+        menu.addAction(theme.icon("palette"), "Adjust colour, curves and vignette…", lambda: self.inspector.show_page("Colour"))
+        looks = self._menu(menu.addMenu("Colour looks"))
+        for name in LOOKS:
+            looks.addAction(name, lambda n=name: self._use_look(n))
+        shapes, now = self._menu(menu.addMenu("Video shape")), self.doc.project.frame.shape
+        for key in SHAPES:
+            one = shapes.addAction("Same as filmed" if key == "original" else key, lambda k=key: self.doc.set_frame(shape=k))
+            one.setCheckable(True)
+            one.setChecked(key == now)
+        menu.addAction(a["compare"])
+        if not self.doc.project.grade.is_neutral():
+            menu.addAction("Back to the original picture", self.inspector.colour._reset)
+        menu.addSeparator()
+        menu.addAction(a["still"])
+        menu.addAction(a["sync"])
+        menu.addSeparator()
+        for k in ("add", "split", "delete"):
+            if a[k].isEnabled():
+                menu.addAction(a[k])
+        menu.popup(at)
+
+    def _use_look(self, name: str):
+        self.doc.set_grade(asdict(Grade.from_dict(LOOKS[name])), f"Apply {name}")
+        self.inspector.show_page("Colour")
+
+    def _timeline_menu(self, kind: str, item: str, at: QPoint):
+        a, menu, doc = self.actions_, self._menu(QMenu(self)), self.doc
+        if kind == "caption":
+            menu.addAction("Correct the words", lambda: self.lyrics.edit_cue(item))
+            menu.addAction("Exact times…", lambda: self.inspector.show_page("Timing"))
+            for k in ("split", "merge", "delete"):
+                menu.addAction(a[k])
+        else:
+            menu.addAction("Exact start time…", lambda: self.inspector.show_page("Sync"))
+            menu.addAction("Start at the playhead", lambda: doc.move_clip(item, self.player.position()))
+            menu.addAction("Back to the beginning", lambda: doc.move_clip(item, 0.0))
+            menu.addSeparator()
+            if kind == "video":
+                menu.addAction(a["colour"])
+                menu.addAction(a["shape"])
+            else:
+                s = doc.project.sound(item)
+                menu.addAction("Turn the sound on" if s.muted else "Silence", lambda: doc.set_sound(item, "Mute sound", muted=not s.muted))
+                menu.addAction(a["effects"])
+                if s.path:
+                    menu.addAction("Remove", lambda: doc.remove_sound(item))
+        menu.popup(at)
+
+    def save_still(self):
+        """The finished picture at the playhead, full size, captions included. Handy as a thumbnail."""
+        info, p, t = self.doc.media, self.doc.project, self.player.position()
+        self.player.pause()
+        start = str(Path(p.path).parent / f"{Path(p.video).stem} {clock(t)[:-4].replace(':', '.')}.png")
+        path, _ = QFileDialog.getSaveFileName(self, "Save picture", start, "Picture (*.png *.jpg)")
+        if not path:
+            return
+        try:
+            reader = FrameReader(info, 1 << 16)
+            picture = to_qimage(reader.frame_at(max(0.0, t - p.video_offset)), info, 1 << 16, Grader(), p.grade)
+            reader.close()
+        except Exception as e:
+            self.notify(f"That moment could not be read. {e}")
+            return
+        saved = self.preview.finished(picture, t).save(path)
+        self.notify(f"Saved {Path(path).name}" if saved else "The picture could not be saved there. Choose another folder.")
 
     # --- playback -----------------------------------------------------------
     def _moved(self, t: float):
         playing = self.player.playing
-        if self.reader:
-            self.reader.request(t)
+        if self.reader and t >= self.doc.project.video_offset - 1e-3:
+            self.reader.request(max(0.0, t - self.doc.project.video_offset))
         self.preview.set_time(t)
         self.timeline.view.set_time(t, playing)
         self.lyrics.set_time(t, playing)
@@ -476,19 +706,22 @@ class MainWindow(QMainWindow):
     def _show_time(self, t: float):
         rate = self.doc.project.fx.rate
         total = clock(self.player.duration)
-        text = f"{clock(t)}  <span style='color:{theme.MUTED}'>of {total}</span>"
-        if abs(rate - 1) > 1e-6:
+        text = clock(t)
+        if not self._short_time:
+            text += f"  <span style='color:{theme.MUTED}'>of {total}</span>"
+        if abs(rate - 1) > 1e-6 and not self._short_time:
             text += f"<span style='color:{theme.ACCENT}'>  {rate:.0%} speed</span>"
         self.time_label.setText(text)
         self.play_button.set_share(t / self.player.duration if self.player.duration else 0)
 
     def _playing(self, on: bool):
-        self.play_button.setIcon(theme.icon("pause" if on else "play"))
+        theme.dress(self.play_button, "pause" if on else "play")
         self.play_button.setToolTip("Pause (Space)" if on else "Play (Space)")
         self.preview.playing = on
         self.preview.update()
         if not on:
             self._update_actions()
+            self.inspector.scope_.tick()
 
     def step(self, n: int):
         self.player.pause()
@@ -513,6 +746,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_safe(self):
         self.preview.show_safe = self.safe_button.isChecked()
+        self.actions_["safe"].setChecked(self.preview.show_safe)
         self.preview.update()
 
     def _toggle_snap(self):
@@ -617,10 +851,12 @@ class MainWindow(QMainWindow):
     def _start_job(self, kind: str):
         if self.job or not self.doc.media:
             return
-        if self.doc.project.cues and QMessageBox.question(
-                self, "Replace captions", "This replaces the captions you have now. You can undo it. Continue?") \
-                != QMessageBox.StandardButton.Yes:
+        if self.doc.project.cues and not ask(
+                self, "Replace captions", "This replaces the captions you have now. You can undo it.", "Replace"):
             return
+        if not speech_ready() and not self.set_up_speech():
+            return
+        self._job_sound = self.doc.project.sung().id
         self.doc.learner.save()
         self.job = Job(kind, self, **self.lyrics.job_options())
         self.job.progress.connect(self._job_progress)
@@ -645,13 +881,25 @@ class MainWindow(QMainWindow):
     def _job_done(self, result: dict):
         kind = self.job.kind
         self._end_job()
-        cues = [Cue.from_dict(c) for c in result["cues"]]
+        cues = self._on_timeline([Cue.from_dict(c) for c in result["cues"]])
         if not cues:
             self.notify("No singing was recognised. Try a larger model, or paste the lyrics instead.")
             return
         self._use_cues(cues, "Listen" if kind == "transcribe" else "Time lyrics", False)
         notes = result.get("notes", [])
         self.notify(" ".join([f"{len(cues)} captions added. Play it back and correct what is off.", *notes]))
+
+    def _on_timeline(self, cues: list[Cue]) -> list[Cue]:
+        """Times come back on the sound file's clock; move them to where that sound sits."""
+        sound = self.doc.project.sound(self._job_sound)
+        out = []
+        for c in cues:
+            c.shift(sound.offset if sound else 0.0)
+            if c.end > 0.2 and c.start < self.doc.length:
+                if c.start < 0:
+                    c.trim(start=0.0)
+                out.append(c)
+        return out
 
     def _job_failed(self, why: str):
         self._end_job()
@@ -666,8 +914,19 @@ class MainWindow(QMainWindow):
         self.lyrics.setCurrentIndex(1)
         self.player.seek(cues[0].start + 0.001 if cues else 0)
 
+    def set_up_speech(self) -> bool:
+        if speech_ready():
+            self.notify("The speech tools are ready.")
+            return True
+        done = SetupDialog(self).exec() == SetupDialog.DialogCode.Accepted
+        if done:
+            self._check_hardware()
+        return done
+
     def open_training(self):
         self.player.pause()
+        if not speech_ready() and not self.set_up_speech():
+            return
         TrainDialog(self.doc, self.lyrics.job_options(), self).exec()
         self.lyrics.fill_models()
 
@@ -676,6 +935,59 @@ class MainWindow(QMainWindow):
             return
         self.player.pause()
         ExportDialog(self.doc, self).exec()
+
+    def open_youtube(self):
+        if not self.actions_["youtube"].isEnabled():
+            return
+        self.player.pause()
+        YouTubeDialog(self.doc, self.player, self).exec()
+
+    # --- look and help ------------------------------------------------------
+    def set_theme(self, mode: str):
+        QSettings().setValue("theme", mode)
+        self.theme_actions[mode].setChecked(True)
+        theme.apply(QApplication.instance())
+
+    def toggle_dark(self):
+        self.set_theme("light" if theme.dark else "dark")
+
+    def rethemed(self):
+        self._show_time(self.player.position())
+
+    def open_help(self, first: bool = False):
+        self.player.pause()
+        d = HelpDialog(self, first)
+        d.exec()
+        if d.steps:
+            self._tour = Tour(self, d.steps)
+            self._tour.ended.connect(lambda: setattr(self, "_tour", None))
+
+    def welcome(self):
+        """Shown once, the first time the app is opened."""
+        if not QSettings().value("welcomed", False, bool):
+            QSettings().setValue("welcomed", True)
+            self.open_help(True)
+
+    def open_shortcuts(self):
+        d = SoftDialog("Keyboard shortcuts", self)
+        rows = [(a.toolTip().split(" (")[0], a.shortcut().toString(QKeySequence.SequenceFormat.NativeText))
+                for a in self.actions_.values() if not a.shortcut().isEmpty()]
+        grid = QHBoxLayout()
+        half = (len(rows) + 1) // 2
+        for part in (rows[:half], rows[half:]):
+            t = "".join(f"<tr><td style='padding:3px 22px 3px 0'>{n}</td><td style='padding:3px 26px 3px 0; color:{theme.ACCENT}'>{k}</td></tr>"
+                        for n, k in part)
+            grid.addWidget(label(f"<table>{t}</table>"), 0, Qt.AlignmentFlag.AlignTop)
+        d.body.addLayout(grid)
+        d.exec()
+
+    def open_about(self):
+        d = SoftDialog(f"About {APP_NAME}", self)
+        d.setFixedWidth(460)
+        d.body.addWidget(label(f"Version {__version__}\n\nSung-lyric captions in English letters for Malayalam, Tamil and Hindi. "
+                               "Your videos, recordings and lyrics never leave this computer.\n\n"
+                               "Word timing uses a speech model that is licensed for non-commercial use only.", "", True))
+        d.exec()
 
     # --- window -------------------------------------------------------------
     def dragEnterEvent(self, e):
@@ -690,12 +1002,15 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         self.doc.flush()
-        if self.doc.dirty and QMessageBox.question(
-                self, "Not saved", "The latest changes could not be saved. Close anyway?") != QMessageBox.StandardButton.Yes:
+        if self.doc.dirty and not ask(self, "Not saved", "The latest changes could not be saved. Close anyway?", "Close anyway"):
             e.ignore()
             return
         QSettings().setValue("window/geometry", self.saveGeometry())
+        if self._recorder is not None:
+            self._recorder.close()
         self.player.close()
+        self.inspector.scope_.close_down()
+        self.inspector.clips.close_down()
         self._stop_readers()
         self._hardware.stop()
         self._hardware.wait()

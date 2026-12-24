@@ -16,8 +16,6 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPat
 
 from . import theme
 
-SHADE, SHINE = "#8FADCF", "#FFFFFF"
-
 
 def _box(a: np.ndarray, r: int) -> np.ndarray:
     for axis in (0, 1):
@@ -46,10 +44,10 @@ def _mask(w: int, h: int, rect: QRectF, radius: float) -> np.ndarray:
     return np.frombuffer(im.constBits(), np.uint8).reshape(h, im.bytesPerLine())[:, 3:4 * w:4].astype(np.float32) / 255
 
 
-def _layer(dark: np.ndarray, light: np.ndarray, colour: str) -> QImage:
+def _layer(dark: np.ndarray, light: np.ndarray, colour: str, shine: str) -> QImage:
     """Shade under shine, as one premultiplied picture."""
     h, w = dark.shape
-    d, s = QColor(colour), QColor(SHINE)
+    d, s = QColor(colour), QColor(shine)
     out = np.zeros((h, w, 4), np.float32)
     for i, (a, b) in enumerate(((d.red(), s.red()), (d.green(), s.green()), (d.blue(), s.blue()))):
         out[..., i] = a * dark * (1 - light) + b * light
@@ -70,7 +68,7 @@ def _shift(a: np.ndarray, n: int, fill: float) -> np.ndarray:
 
 
 @lru_cache(maxsize=400)
-def _tile(kind: str, w: int, h: int, radius: int, depth: float, colour: str, ratio: float) -> QPixmap:
+def _tile(kind: str, w: int, h: int, radius: int, depth: float, colour: str, shine: str, ratio: float) -> QPixmap:
     pad = 0 if kind == "in" else ceil(depth * 3)
     W, H = round((w + 2 * pad) * ratio), round((h + 2 * pad) * ratio)
     shape = _mask(W, H, QRectF(pad * ratio, pad * ratio, w * ratio, h * ratio), radius * ratio)
@@ -87,12 +85,14 @@ def _tile(kind: str, w: int, h: int, radius: int, depth: float, colour: str, rat
     else:
         dark = _blur(_shift(shape, off, 0), soft) * 0.55
         light = _blur(_shift(shape, -off, 0), soft) * 0.95
-    px = QPixmap.fromImage(_layer(dark, light, colour))
+    if kind != "glow":
+        dark, light = np.minimum(dark * theme.SHADE_BY, 1), light * theme.SHINE_BY
+    px = QPixmap.fromImage(_layer(dark, light, colour, shine))
     px.setDevicePixelRatio(1.0)
     return px
 
 
-def _spread(p: QPainter, kind: str, r: QRectF, radius: float, depth: float, colour: str = SHADE):
+def _spread(p: QPainter, kind: str, r: QRectF, radius: float, depth: float, colour: str = ""):
     """Draw a tile over ``r``, stretching only its middle row and column."""
     if r.width() < 2 or r.height() < 2:
         return
@@ -100,7 +100,7 @@ def _spread(p: QPainter, kind: str, r: QRectF, radius: float, depth: float, colo
     radius = min(radius, r.width() / 2, r.height() / 2)
     most = 2 * ceil(radius + depth * 3) + 2
     w, h = min(round(r.width()), most), min(round(r.height()), most)
-    px = _tile(kind, w, h, round(radius), depth, colour, ratio)
+    px = _tile(kind, w, h, round(radius), depth, colour or theme.SHADE, theme.SHINE, ratio)
     pad = 0 if kind == "in" else ceil(depth * 3)
 
     def cuts(size: int, start: float, length: float):
@@ -126,25 +126,25 @@ def fill(r: QRectF, hue: str, vertical: bool = False) -> QLinearGradient:
     return g
 
 
-def raised(p: QPainter, r: QRectF, radius: float = 12, depth: float = 4, top: str = "#F4F9FE", bottom: str = "#E1ECF7"):
+def raised(p: QPainter, r: QRectF, radius: float = 12, depth: float = 4, top: str = "", bottom: str = ""):
     p.save()
     p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
     r = QRectF(r.toAlignedRect())
     _spread(p, "out", r, radius, depth)
     g = QLinearGradient(r.topLeft(), r.bottomRight())
-    g.setColorAt(0, QColor(top))
-    g.setColorAt(1, QColor(bottom))
+    g.setColorAt(0, QColor(top or theme.TOP))
+    g.setColorAt(1, QColor(bottom or theme.BOTTOM))
     p.setBrush(g)
-    p.setPen(QPen(theme.alpha("#FFFFFF", 190), 1))
+    p.setPen(QPen(QColor(theme.RIM), 1))
     p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
     p.restore()
 
 
-def inset(p: QPainter, r: QRectF, radius: float = 10, depth: float = 3, colour: str = theme.WELL):
+def inset(p: QPainter, r: QRectF, radius: float = 10, depth: float = 3, colour: str = ""):
     p.save()
     p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
     r = QRectF(r.toAlignedRect())
-    p.setBrush(QColor(colour))
+    p.setBrush(QColor(colour or theme.WELL))
     p.setPen(Qt.PenStyle.NoPen)
     p.drawRoundedRect(r, radius, radius)
     _spread(p, "in", r, radius, depth)

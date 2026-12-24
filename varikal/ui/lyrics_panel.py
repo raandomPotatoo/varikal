@@ -12,6 +12,7 @@ from ..core.model import LANGUAGES
 from ..ml import models
 from ..text.romanize import Romanizer, script_of
 from . import soft, theme
+from .chrome import ask_text
 from .document import Document
 from .widgets import Form, Segmented, button, label, labelled
 
@@ -88,7 +89,7 @@ class CueDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if option.state & QStyle.StateFlag.State_Selected:
-            soft.raised(p, r.adjusted(7, 5, -7, -7), 12, 3, "#FFFFFF", "#EAF2FB")
+            soft.raised(p, r.adjusted(7, 5, -7, -7), 12, 3, theme.TOP_HOVER, theme.BOTTOM_HOVER)
         elif option.state & QStyle.StateFlag.State_MouseOver:
             p.fillPath(soft.rounded(r.adjusted(7, 5, -7, -7), 12), theme.alpha(theme.HOVER, 170))
         if now:
@@ -129,9 +130,11 @@ class LyricsPanel(QTabWidget):
         self._row = -1
         self.setObjectName("panel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setMinimumWidth(336)
+        self.setMinimumWidth(330)
         self.addTab(self._source_tab(), "Lyrics")
         self.addTab(self._captions_tab(), "Captions")
+        self.setTabToolTip(0, "Get the words in, by pasting or by listening")
+        self.setTabToolTip(1, "Read through and correct the captions")
         doc.project_changed.connect(self._load)
         doc.cues_changed.connect(self._refresh)
         doc.selection_changed.connect(self._show_selection)
@@ -139,9 +142,9 @@ class LyricsPanel(QTabWidget):
 
     # --- getting lyrics in --------------------------------------------------
     def _source_tab(self) -> QWidget:
-        f = Form()
+        f = self.source = Form()
         f.add(label("Song language", "heading"))
-        self.language = Segmented(LANGUAGES)
+        self.language = Segmented(LANGUAGES, {k: f"Songs sung in {v}" for k, v in LANGUAGES.items()})
         self.language.changed.connect(self._set_language)
         f.add(self.language)
 
@@ -151,14 +154,15 @@ class LyricsPanel(QTabWidget):
         self.text.setPlaceholderText("Njan ninne kandu\nഞാൻ നിന്നെ കണ്ടു")
         self.text.setMinimumHeight(150)
         self.text.setAccessibleName("Pasted lyrics")
+        self.text.setToolTip("Paste the lyrics here. Leave a line break where a caption should end.")
         self.text.textChanged.connect(self._text_changed)
         f.add(self.text)
-        self.convert = button("Write in English letters", self._convert)
+        self.convert = button("Write in English letters", self._convert, tip="Change pasted Malayalam, Tamil or Hindi script to English letters.\nThe words stay the same; nothing is translated.")
         f.add(self.convert)
         self.partial = QCheckBox("Only part of the song is sung")
         self.partial.setToolTip("Leaves out lines that are not sung instead of squeezing them all in")
         f.add(self.partial)
-        self.align_button = button("Time these lyrics", self.align.emit, primary=True)
+        self.align_button = button("Time these lyrics", self.align.emit, primary=True, tip="Find the moment each pasted word is sung")
         f.add(self.align_button)
 
         f.heading("If you do not")
@@ -166,13 +170,14 @@ class LyricsPanel(QTabWidget):
                     "more so in Malayalam and Tamil.", "muted", True))
         self.model = QComboBox()
         self.model.setAccessibleName("Speech model")
+        self.model.setToolTip("Who does the listening. The first one is usually best for your language.")
         self.model.setMinimumContentsLength(10)
         self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model.currentIndexChanged.connect(self._explain_model)
         f.add(labelled("Model", self.model))
         self.model_hint = label("", "muted", True)
         f.add(self.model_hint)
-        self.transcribe_button = button("Write down the lyrics", self.transcribe.emit, primary=True)
+        self.transcribe_button = button("Write down the lyrics", self.transcribe.emit, primary=True, tip="Listen to the singing and type what is heard")
         f.add(self.transcribe_button)
 
         f.heading("Options")
@@ -181,11 +186,14 @@ class LyricsPanel(QTabWidget):
         self.separate.setToolTip("Slower, but much better for songs")
         f.add(self.separate)
         self.gpu = QCheckBox("Use the graphics card")
+        self.gpu.setToolTip("Much faster if you have an NVIDIA card")
         self.gpu.setChecked(True)
         f.add(self.gpu)
         self.gpu_hint = label("Checking this computer…", "muted", True)
         f.add(self.gpu_hint)
         self.length = QComboBox()
+        self.length.setAccessibleName("Caption length")
+        self.length.setToolTip("How many words to show at once. Short ones suit upright videos.")
         for name, limits in {"Short, up to 3 words": (3, 18), "Medium, up to 6 words": (6, 30),
                              "Whole lines": (14, 64)}.items():
             self.length.addItem(name, limits)
@@ -214,10 +222,9 @@ class LyricsPanel(QTabWidget):
     def _explain_model(self):
         name = self.model.currentData()
         if name == "custom":
-            from PySide6.QtWidgets import QInputDialog
-            text, ok = QInputDialog.getText(self, "Another model", "Hugging Face name or folder of a Whisper model:")
-            if ok and text.strip():
-                self.model.insertItem(0, text.strip(), text.strip())
+            text = ask_text(self, "Another model", "Hugging Face name or folder of a Whisper model:")
+            if text:
+                self.model.insertItem(0, text, text)
                 self.model.setCurrentIndex(0)
             else:
                 self.model.setCurrentIndex(self.model.findData(models.TUNED[self.doc.project.language][0]))
@@ -250,7 +257,7 @@ class LyricsPanel(QTabWidget):
     def _text_changed(self):
         text = self.text.toPlainText()
         self.convert.setEnabled(script_of(text) is not None)
-        self.align_button.setEnabled(bool(text.strip()) and self.doc.media is not None)
+        self.align_button.setEnabled(bool(text.strip()) and self.doc.has_sound)
         if text != self.doc.project.lyrics:
             self.doc.project.lyrics = text
             self.doc.touch()
@@ -268,13 +275,14 @@ class LyricsPanel(QTabWidget):
         cursor.insertText(Romanizer(self.doc.learner).text(self.text.toPlainText()))   # keeps Ctrl+Z
 
     def set_busy(self, busy: bool):
-        ready = self.doc.media is not None and self.doc.media.has_audio and not busy
+        ready = self.doc.has_sound and not busy
         self.transcribe_button.setEnabled(ready)
         self.align_button.setEnabled(ready and bool(self.text.toPlainText().strip()))
 
     def job_options(self) -> dict:
         words, chars = self.length.currentData()
-        return dict(video=self.doc.project.video, language=self.doc.project.language, model=self.model.currentData(),
+        p = self.doc.project
+        return dict(video=p.file_of(p.sung()) if p.sung() else p.video, language=self.doc.project.language, model=self.model.currentData(),
                     separate=self.separate.isChecked(), gpu=self.gpu.isChecked(), max_words=words, max_chars=chars,
                     lyrics=self.text.toPlainText(), partial=self.partial.isChecked())
 
@@ -361,6 +369,10 @@ class LyricsPanel(QTabWidget):
                 self.list.setFocus()
                 self.list.setCurrentIndex(index)
                 self.list.edit(index)
+
+    def show_control(self, widget: QWidget):
+        self.setCurrentIndex(0)
+        self.source.ensureWidgetVisible(widget, 0, 60)
 
     def set_time(self, t: float, playing: bool):
         self.t = t

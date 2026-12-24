@@ -114,7 +114,7 @@ def align_lyrics(job: dict) -> dict:
 
 
 def train(job: dict) -> dict:
-    from ..core.model import Cue, Project
+    from ..core.model import Project
     from ..ml import train as T
     from ..ml.device import release
     from ..ml.separate import voice_track
@@ -140,6 +140,10 @@ def train(job: dict) -> dict:
             p = Project.load(path)
             cues = [c for c in p.cues if c.edited]
             if p.language == lang and cues:
+                sung = p.sung()                     # captions follow the project's clock, clips follow the file's
+                p.video = p.file_of(sung)
+                for c in cues:
+                    c.shift(-sung.offset)
                 voice, _ = voice_track(p.video, job["separate"], job["gpu"], step[f"s{i}"])
                 notes.append(f"{Path(path).stem}: {T.add_clips(lang, p.video, voice, cues)} clips from corrections")
         except Exception as e:
@@ -164,8 +168,7 @@ def main() -> int:
     try:
         result = JOBS[job["kind"]](job)
     except ModuleNotFoundError as e:
-        say(error=f"The speech tools are not installed ({e.name}). Run the installer again, "
-                  "or: pip install -r requirements-ml.txt")
+        say(error=f"Part of the speech tools is missing ({e.name}). Choose Lyrics, Set up speech tools to get them again.")
         return 1
     except Exception as e:
         traceback.print_exc()

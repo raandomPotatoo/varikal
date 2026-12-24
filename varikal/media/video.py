@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 
 import av
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage, QTransform
 
+from ..core.model import Grade
+from .grade import Grader
 from .probe import MediaInfo
 
 _MATRIX = {"bt709": "ITU709", "bt601": "ITU601", "bt2020": "BT2020"}
 
 
-def to_qimage(frame: av.VideoFrame, info: MediaInfo, long_side: int) -> QImage:
+def to_qimage(frame: av.VideoFrame, info: MediaInfo, long_side: int, grader: Grader | None = None,
+              grade: Grade | None = None) -> QImage:
     scale = min(1.0, long_side / max(frame.width, frame.height))
     w, h = max(2, round(frame.width * scale)), max(2, round(frame.height * scale))
     # 32-bit rows need no padding, so the buffer maps straight onto a QImage.
     small = frame.reformat(width=w, height=h, format="bgra", src_colorspace=_MATRIX[info.matrix],
                            src_color_range="JPEG" if info.full_range else "MPEG",
                            dst_color_range="JPEG")
+    if grader and grade:
+        small = grader.apply(small, grade)
     arr = small.to_ndarray()
     img = QImage(arr.tobytes(), w, h, w * 4, QImage.Format.Format_RGB32).copy()
     if info.rotation:
@@ -85,6 +91,13 @@ class PreviewReader(QThread):
         self._cond = threading.Condition()
         self._want: float | None = None
         self._stop = False
+        self._grade = Grade()
+        self._again = False         # draw the same frame once more, with a new grade
+
+    def set_grade(self, grade: Grade, t: float):
+        with self._cond:
+            self._grade, self._again, self._want = replace(grade), True, t
+            self._cond.notify()
 
     def request(self, t: float):
         with self._cond:
@@ -103,7 +116,7 @@ class PreviewReader(QThread):
         except Exception as e:
             self.failed.emit(str(e))
             return
-        last = None
+        last, grader = None, Grader()
         while True:
             with self._cond:
                 while self._want is None and not self._stop:
@@ -111,13 +124,14 @@ class PreviewReader(QThread):
                 if self._stop:
                     break
                 t, self._want = self._want, None
+                grade, again, self._again = self._grade, self._again, False
             try:
                 # While scrubbing, show something as soon as a newer jump arrives.
                 frame = reader.frame_at(t, lambda: self._stop or (
                     self._want is not None and abs(self._want - t) > 0.25))
-                if frame is not None and frame.pts != last:
+                if frame is not None and (again or frame.pts != last):
                     last = frame.pts
-                    self.ready.emit(to_qimage(frame, self.info, self.long_side), t)
+                    self.ready.emit(to_qimage(frame, self.info, self.long_side, grader, grade), t)
             except Exception as e:  # a damaged frame should not end the preview
                 last = None
                 reader._frames = None

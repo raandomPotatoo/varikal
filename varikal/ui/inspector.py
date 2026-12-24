@@ -7,7 +7,7 @@ from dataclasses import asdict
 from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QLinearGradient, QPainter
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHeaderView, QPushButton,
-                               QSizePolicy, QTableWidget, QTableWidgetItem, QTabWidget, QWidget)
+                               QSizePolicy, QTableWidget, QTableWidgetItem, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core.lyricfile import clock
 from ..core.model import AudioFx, Cue, Style, Word
@@ -15,7 +15,10 @@ from ..media import effects
 from ..render import fonts
 from ..render.captions import CaptionPainter
 from . import soft, theme
+from .charts import SoundScope
+from .clips_panel import ClipsPage
 from .document import Document
+from .picture_panel import ColourPage, ShapePage
 from .presets import KEEP, PRESETS
 from .widgets import ColorRow, Form, Segmented, SliderRow, SoftButton, button, label, labelled
 
@@ -65,7 +68,7 @@ class PresetTile(QPushButton):
         self.name = name
         self.style_ = Style(**{**PRESETS[name], "size": Style(**PRESETS[name]).size * 4.2, "y": 0.5, "x": 0.5, "width": 1})
         self.setFixedHeight(84)
-        self.setToolTip(name)
+        self.setToolTip(f"{name}\nUse this look. You can change every part of it.")
         self.setAccessibleName(f"{name} look")
         self.setAutoDefault(False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -97,7 +100,7 @@ class PresetTile(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         plate = QRectF(self.rect()).adjusted(4, 3, -4, -6)
-        soft.raised(p, plate, 13, 3, "#FFFFFF" if self.underMouse() else "#F4F9FE")
+        soft.raised(p, plate, 13, 3, theme.TOP_HOVER if self.underMouse() else "")
         r = plate.adjusted(4, 4, -4, -20)
         g = QLinearGradient(r.topLeft(), r.bottomRight())
         g.setColorAt(0, QColor("#7F92CC"))
@@ -121,21 +124,49 @@ class PresetTile(QPushButton):
             soft.focus(p, plate, 13)
 
 
-class Inspector(QTabWidget):
-    bypass_changed = Signal()
+GROUPS = {"Captions": ("Look", "Motion", "Timing"), "Picture": ("Colour", "Shape"), "Sound": ("Effects", "Sync")}
 
-    def __init__(self, doc: Document):
+
+class Inspector(QWidget):
+    """Everything about the captions, the picture and the sound, a group at a time."""
+
+    page_changed = Signal(str)
+
+    def __init__(self, doc: Document, player):
         super().__init__()
-        self.doc = doc
+        self.doc, self.player = doc, player
         self.setObjectName("panel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setMinimumWidth(336)
+        self.setMinimumWidth(344)
         self._style: dict[str, object] = {}
         self._fx: dict[str, SliderRow] = {}
-        self.addTab(self._look(), "Look")
-        self.addTab(self._motion(), "Motion")
-        self.addTab(self._audio(), "Audio")
-        self.addTab(self._timing(), "Timing")
+        self.colour, self.shape, self.clips = ColourPage(doc), ShapePage(doc), ClipsPage(doc)
+        pages = {"Look": self._look(), "Motion": self._motion(), "Timing": self._timing(), "Colour": self.colour,
+                 "Shape": self.shape, "Effects": self._audio(), "Sync": self.clips}
+        tips = {"Look": "Font, colours, outline and place", "Motion": "What happens as each word is sung",
+                "Timing": "Exact start and end of each word", "Colour": "Brightness, colour curves and vignette",
+                "Shape": "Upright, square or wide", "Effects": "Pitch, speed, reverb, tone and compression",
+                "Sync": "Line up sound and picture, and add sounds"}
+        self.group = Segmented({g: g for g in GROUPS}, {
+            "Captions": "How the words look, move and are timed", "Picture": "Colour and shape of the video",
+            "Sound": "Effects, extra sounds and lining up"})
+        self.group.changed.connect(self._group)
+        self.stack = QStackedWidget()
+        self.tabs: dict[str, QTabWidget] = {}
+        for g, names in GROUPS.items():
+            tabs = QTabWidget()
+            tabs.setObjectName("panel")
+            for n in names:
+                tabs.setTabToolTip(tabs.addTab(pages[n], n), tips[n])
+            tabs.currentChanged.connect(lambda _: self.page_changed.emit(self.page()))
+            self.tabs[g] = tabs
+            self.stack.addWidget(tabs)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(4, 8, 4, 0)
+        col.setSpacing(4)
+        col.addWidget(self.group)
+        col.addWidget(self.stack, 1)
+        self.group.set("Captions")
         for s in (doc.style_changed, doc.project_changed, doc.selection_changed):
             s.connect(self._show_style)
         for s in (doc.fx_changed, doc.project_changed):
@@ -145,6 +176,21 @@ class Inspector(QTabWidget):
         self._show_style()
         self._show_fx()
         self._show_timing()
+
+    def _group(self, g: str):
+        self.stack.setCurrentWidget(self.tabs[g])
+        self.page_changed.emit(self.page())
+
+    def page(self) -> str:
+        tabs = self.stack.currentWidget()
+        return tabs.tabText(tabs.currentIndex())
+
+    def show_page(self, name: str):
+        """Open a page by its name, whichever group it is in."""
+        g = next(g for g, names in GROUPS.items() if name in names)
+        self.group.set(g)
+        self.tabs[g].setCurrentIndex(GROUPS[g].index(name))
+        self._group(g)
 
     # --- binding helpers ----------------------------------------------------
     def _bind(self, form: Form, key: str, widget, wrap: str = ""):
@@ -159,11 +205,12 @@ class Inspector(QTabWidget):
     # --- look ---------------------------------------------------------------
     def _look(self) -> QWidget:
         f = Form()
-        self.scope = [Segmented({"all": "All captions", "selected": "Selected only"}) for _ in range(2)]
+        self.scope = [Segmented({"all": "All captions", "selected": "Selected only"}, {
+            "all": "Changes apply to every caption", "selected": "Changes apply only to the captions you selected"}) for _ in range(2)]
         for s in self.scope:
             s.changed.connect(self._set_scope)
         f.add(self.scope[0])
-        self.reset = button("Match the other captions", self._clear_overrides)
+        self.reset = button("Match the other captions", self._clear_overrides, tip="Remove the special look of the selected captions")
         f.add(self.reset)
 
         f.heading("Ready-made looks")
@@ -180,6 +227,7 @@ class Inspector(QTabWidget):
         f.heading("Type")
         self.font_box = FontBox()
         self.font_box.setAccessibleName("Font")
+        self.font_box.setToolTip("Move through the list to try each font on the video")
         self.font_box.setMinimumContentsLength(8)
         self.font_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.font_box.setMaxVisibleItems(16)
@@ -188,38 +236,42 @@ class Inspector(QTabWidget):
         f.add(labelled("Font", self.font_box))
         self.weight = QComboBox()
         self.weight.setAccessibleName("Weight")
+        self.weight.setToolTip("How thick the letters are")
         for name, value in WEIGHTS.items():
             self.weight.addItem(name, value)
         self.weight.activated.connect(lambda _: self.doc.set_style({"weight": self.weight.currentData()}))
         f.add(labelled("Weight", self.weight))
-        self._slider(f, "size", "Size", 2, 25, 0.1, " %")
-        self._bind(f, "case", Segmented({"none": "As is", "lower": "aa", "title": "Aa", "upper": "AA"}), "Letters")
+        self._slider(f, "size", "Size", 2, 25, 0.1, " %", tip="Height of the letters, as a share of the video's shorter side")
+        self._bind(f, "case", Segmented({"none": "As is", "lower": "aa", "title": "Aa", "upper": "AA"}, {
+            "none": "Keep the letters as typed", "lower": "all small letters", "title": "First Letter Of Each Word", "upper": "ALL CAPITALS"}), "Letters")
         self.italic = QCheckBox("Italic")
+        self.italic.setToolTip("Slant the letters")
         self.italic.toggled.connect(lambda v: self.doc.set_style({"italic": v}))
         f.add(labelled("", self.italic))
-        self._slider(f, "letter_spacing", "Letter space", -8, 30, 0.5, " %")
-        self._slider(f, "line_height", "Line space", 0.8, 2, 0.05)
-        f.add(button("Add a font file…", self._add_font))
+        self._slider(f, "letter_spacing", "Letter space", -8, 30, 0.5, " %", tip="Room between letters")
+        self._slider(f, "line_height", "Line space", 0.8, 2, 0.05, tip="Room between lines when a caption has more than one")
+        f.add(button("Add a font file…", self._add_font, tip="Use a .ttf or .otf font from your computer"))
 
         f.heading("Colour")
-        self._bind(f, "color", ColorRow("Text"))
-        self._bind(f, "active_color", ColorRow("Being sung"))
-        self._bind(f, "sung_color", ColorRow("Already sung"))
+        self._bind(f, "color", ColorRow("Text", False, "Colour of words waiting to be sung"))
+        self._bind(f, "active_color", ColorRow("Being sung", False, "Colour of the word being sung right now"))
+        self._bind(f, "sung_color", ColorRow("Already sung", False, "Colour of words after they are sung"))
 
         f.heading("Outline and shadow")
-        self._slider(f, "outline", "Outline", 0, 20, 0.5, " %")
-        self._bind(f, "outline_color", ColorRow("Outline colour", True))
-        self._slider(f, "shadow", "Shadow drop", 0, 20, 0.5, " %")
-        self._slider(f, "shadow_blur", "Shadow blur", 0, 50, 1, " %")
-        self._bind(f, "shadow_color", ColorRow("Shadow colour", True))
+        self._slider(f, "outline", "Outline", 0, 20, 0.5, " %", tip="A line around each letter, so words stay readable over any picture")
+        self._bind(f, "outline_color", ColorRow("Outline colour", True, "Colour of the line around the letters"))
+        self._slider(f, "shadow", "Shadow drop", 0, 20, 0.5, " %", tip="How far below the words their shadow falls")
+        self._slider(f, "shadow_blur", "Shadow blur", 0, 50, 1, " %", tip="How soft the shadow is")
+        self._bind(f, "shadow_color", ColorRow("Shadow colour", True, "Colour of the shadow under the words"))
 
         f.heading("Background")
         self.box = QCheckBox("Panel behind the words")
+        self.box.setToolTip("A coloured panel that makes captions stand out from a busy picture")
         self.box.toggled.connect(lambda v: self.doc.set_style({"box": v}))
         f.add(self.box)
-        self._bind(f, "box_color", ColorRow("Panel colour", True))
-        self._slider(f, "box_pad", "Padding", 0, 120, 1, " %")
-        self._slider(f, "box_radius", "Roundness", 0, 100, 1, " %")
+        self._bind(f, "box_color", ColorRow("Panel colour", True, "Colour of the panel behind the words"))
+        self._slider(f, "box_pad", "Padding", 0, 120, 1, " %", tip="Room between the words and the edge of the panel")
+        self._slider(f, "box_radius", "Roundness", 0, 100, 1, " %", tip="How round the corners of the panel are")
 
         f.heading("Place")
         f.add(label("Or drag the caption in the preview. Hold Alt to turn off snapping.", "muted", True))
@@ -229,12 +281,13 @@ class Inspector(QTabWidget):
         for i, (text, y) in enumerate({"Top": 0.2, "Middle": 0.5, "Lower": 0.58, "Bottom": 0.86}.items()):
             b = SoftButton(text, "choice")
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            b.setToolTip(f"Centre the captions at the {text.lower()}")
             b.clicked.connect(lambda _=False, y=y: self.doc.set_style({"x": 0.5, "y": y}, "Place caption"))
             row.addWidget(b, 0, i)
         f.add(places)
-        self._slider(f, "x", "Across", 0, 100, 0.5, " %", 100)
-        self._slider(f, "y", "Down", 0, 100, 0.5, " %", 100)
-        self._slider(f, "width", "Text width", 15, 100, 1, " %", 100)
+        self._slider(f, "x", "Across", 0, 100, 0.5, " %", 100, tip="Position from left to right")
+        self._slider(f, "y", "Down", 0, 100, 0.5, " %", 100, tip="Position from top to bottom")
+        self._slider(f, "width", "Text width", 15, 100, 1, " %", 100, tip="How wide a line may get before it wraps")
         self._bind(f, "align", Segmented({"left": "Left", "center": "Centre", "right": "Right"}, icons=True), "Align")
         f.finish()
         return f
@@ -317,7 +370,7 @@ class Inspector(QTabWidget):
             "fill": ("Fill", "Colour sweeps across the word"), "box": ("Marker", "A box follows the voice"),
             "pop": ("Pop", "The word grows for a moment"), "reveal": ("Appear", "Words show up as they are sung")})
         self._bind(f, "karaoke", w)
-        self._bind(f, "word_box_color", ColorRow("Marker colour", True))
+        self._bind(f, "word_box_color", ColorRow("Marker colour", True, "Colour of the box that follows the voice"))
 
         f.heading("Captions coming and going")
         self.enter, self.leave = QComboBox(), QComboBox()
@@ -326,23 +379,28 @@ class Inspector(QTabWidget):
             for k, text in options.items():
                 box.addItem(text, k)
             box.activated.connect(lambda _, b=box, n=name: self.doc.set_style({n: b.currentData()}))
+        self.enter.setToolTip("How a caption comes on screen")
+        self.leave.setToolTip("How a caption goes away")
         self.enter.setAccessibleName("How captions arrive")
         self.leave.setAccessibleName("How captions leave")
         f.add(labelled("Arrive", self.enter))
         f.add(labelled("Leave", self.leave))
-        self._slider(f, "anim", "Duration", 0, 1, 0.05, " s")
+        self._slider(f, "anim", "Duration", 0, 1, 0.05, " s", tip="How long captions take to arrive and leave")
         f.finish()
         return f
 
     # --- audio --------------------------------------------------------------
     def _audio(self) -> QWidget:
         f = Form()
+        self.scope_ = SoundScope(self.player)
+        f.add(self.scope_)
         self.fx_on = QCheckBox("Use these changes")
         self.fx_on.setToolTip("Turn off to hear the original")
         self.fx_on.toggled.connect(lambda v: self.doc.set_fx({"enabled": v}, "Compare audio"))
         f.add(self.fx_on)
         self.fx_preset = QComboBox()
         self.fx_preset.setAccessibleName("Audio preset")
+        self.fx_preset.setToolTip("A ready-made sound to start from. You can change every part of it.")
         self.fx_preset.addItem("Choose…")
         self.fx_preset.addItems(effects.PRESETS)
         self.fx_preset.activated.connect(self._apply_fx)
@@ -363,32 +421,34 @@ class Inspector(QTabWidget):
         self.fx_note.hide()
         hue = "blue"
         f.heading("Space")
-        knob("reverb", "Reverb", 0, 100, 1, " %", 100)
-        knob("reverb_size", "Room size", 0, 100, 1, " %", 100)
-        knob("reverb_damping", "Softness", 0, 100, 1, " %", 100)
-        knob("echo", "Echo", 0, 80, 1, " %", 100)
-        knob("echo_time", "Echo gap", 0.05, 1, 0.01, " s")
-        knob("echo_feedback", "Echo repeats", 0, 85, 1, " %", 100)
+        knob("reverb", "Reverb", 0, 100, 1, " %", 100, tip="Echoes of a room around the voice")
+        knob("reverb_size", "Room size", 0, 100, 1, " %", 100, tip="From a small room to a large hall")
+        knob("reverb_damping", "Softness", 0, 100, 1, " %", 100, tip="Higher sounds like curtains and carpet, lower like bare walls")
+        knob("echo", "Echo", 0, 80, 1, " %", 100, tip="Distinct repeats of the sound")
+        knob("echo_time", "Echo gap", 0.05, 1, 0.01, " s", tip="Time between repeats")
+        knob("echo_feedback", "Echo repeats", 0, 85, 1, " %", 100, tip="How long the repeats go on")
         hue = "orange"
         f.heading("Tone")
-        knob("bass", "Bass", -15, 15, 0.5, " dB")
-        knob("presence", "Voice", -15, 15, 0.5, " dB")
-        knob("treble", "Treble", -15, 15, 0.5, " dB")
-        knob("highpass", "Cut rumble", 20, 400, 5, " Hz")
+        knob("bass", "Bass", -15, 15, 0.5, " dB", tip="Drums and low notes, around 120 Hz and below")
+        knob("presence", "Voice", -15, 15, 0.5, " dB", tip="Clarity of the words, around 3 kHz")
+        knob("treble", "Treble", -15, 15, 0.5, " dB", tip="Sparkle and breath, above 8 kHz")
+        knob("highpass", "Cut rumble", 20, 400, 5, " Hz", tip="Removes everything below this, such as wind and handling noise")
         hue = "pink"
         f.heading("Compression")
         self.comp = QCheckBox("Even out loud and quiet parts")
+        self.comp.setToolTip("Compression: turns loud moments down so quiet ones can be heard")
         self.comp.toggled.connect(lambda v: self.doc.set_fx({"comp_on": v}))
         f.add(self.comp)
-        knob("comp_threshold", "Threshold", -50, 0, 1, " dB")
-        knob("comp_ratio", "Ratio", 1, 20, 0.5, " : 1")
-        knob("comp_attack", "Attack", 0.5, 100, 0.5, " ms")
-        knob("comp_release", "Release", 20, 800, 10, " ms")
-        knob("comp_makeup", "Make-up", 0, 18, 0.5, " dB")
+        knob("comp_threshold", "Threshold", -50, 0, 1, " dB", tip="Sound louder than this gets turned down")
+        knob("comp_ratio", "Ratio", 1, 20, 0.5, " : 1", tip="How strongly it is turned down")
+        knob("comp_attack", "Attack", 0.5, 100, 0.5, " ms", tip="How quickly it reacts. Slower keeps the punch of drums")
+        knob("comp_release", "Release", 20, 800, 10, " ms", tip="How quickly it lets go again")
+        knob("comp_makeup", "Make-up", 0, 18, 0.5, " dB", tip="Turns the evened-out sound back up")
         hue = "violet"
         f.heading("Level")
-        knob("gain", "Volume", -24, 18, 0.5, " dB")
+        knob("gain", "Volume", -24, 18, 0.5, " dB", tip="Loudness of the finished sound, here and in the saved video")
         self.limiter = QCheckBox("Prevent clipping")
+        self.limiter.setToolTip("Holds back sudden peaks so they do not crackle")
         self.limiter.toggled.connect(lambda v: self.doc.set_fx({"limiter": v}))
         f.add(self.limiter)
         f.finish()
@@ -433,9 +493,10 @@ class Inspector(QTabWidget):
             self.table.setColumnWidth(i, 80)
         self.table.setMinimumHeight(260)
         self.table.setAccessibleName("Word times")
+        self.table.setToolTip("Double-click a word or a time to change it. Times are in seconds.")
         self.table.itemChanged.connect(self._table_edited)
         f.add(self.table)
-        self.even = button("Spread the words evenly", self._even)
+        self.even = button("Spread the words evenly", self._even, tip="Share the caption's time out over its words, longer words getting more")
         f.add(self.even)
         f.finish()
         return f

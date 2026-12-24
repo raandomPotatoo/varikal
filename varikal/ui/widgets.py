@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -50,7 +50,7 @@ class SoftButton(QPushButton):
                 p.fillPath(soft.rounded(r, radius), theme.alpha("#FFFFFF", 28))
         elif self.kind == "segment":
             if on:
-                soft.raised(p, r, 9, 2, "#FFFFFF", "#EAF2FB")
+                soft.raised(p, r, 9, 2, theme.TOP_HOVER, theme.BOTTOM_HOVER)
             ink = theme.ACCENT if on else theme.TEXT if self.underMouse() else theme.MUTED
         elif on or down:
             soft.inset(p, r, radius, 3)
@@ -58,7 +58,7 @@ class SoftButton(QPushButton):
         else:
             hover = self.underMouse() and live
             depth = 2 if self.kind == "choice" else 3
-            soft.raised(p, r, radius, depth, "#FFFFFF" if hover else "#F4F9FE", "#EDF5FD" if hover else "#E1ECF7")
+            soft.raised(p, r, radius, depth, *((theme.TOP_HOVER, theme.BOTTOM_HOVER) if hover else ()))
         if self.hasFocus():
             soft.focus(p, r.adjusted(-2, -2, 2, 2), radius + 2)
         if not self.icon().isNull():
@@ -99,7 +99,7 @@ class SoftTool(QToolButton):
         if self.isDown() or self.isChecked():
             soft.inset(p, r, 10, 3)
         elif self.raised:
-            soft.raised(p, r, 10, 3, "#FFFFFF" if self.underMouse() else "#F4F9FE")
+            soft.raised(p, r, 10, 3, theme.TOP_HOVER if self.underMouse() else "")
         elif self.underMouse():
             p.fillPath(soft.rounded(r, 8), QColor(theme.HOVER))
         if self.hasFocus():
@@ -135,7 +135,7 @@ class RingButton(SoftTool):
         if self.isDown():
             soft.inset(p, cap, cap.width() / 2, 2)
         else:
-            soft.raised(p, cap, cap.width() / 2, 2, "#FFFFFF", "#F0F6FD" if self.underMouse() else "#E6EFF9")
+            soft.raised(p, cap, cap.width() / 2, 2, theme.TOP_HOVER, theme.BOTTOM_HOVER if self.underMouse() else theme.BOTTOM)
         if self.hasFocus():
             soft.focus(p, r, r.width() / 2)
         s = 18
@@ -145,7 +145,7 @@ class RingButton(SoftTool):
 def tool(icon: str, tip: str, on_click=None, checkable: bool = False, size: int = 18, raised: bool = False,
          kind=None) -> QToolButton:
     b = kind() if kind else SoftTool(raised)
-    b.setIcon(theme.icon(icon))
+    theme.dress(b, icon)
     b.setIconSize(QSize(size, size))
     b.setToolTip(tip)
     b.setAccessibleName(tip)
@@ -156,6 +156,13 @@ def tool(icon: str, tip: str, on_click=None, checkable: bool = False, size: int 
     return b
 
 
+def dress_mark(icon: str, size: int = 18) -> QLabel:
+    """A small picture that is only decoration."""
+    w = QLabel()
+    theme.dress_label(w, icon, size)
+    return w
+
+
 class Card(QWidget):
     """A raised sheet holding one widget."""
 
@@ -164,6 +171,7 @@ class Card(QWidget):
     def __init__(self, child: QWidget, pad: tuple[int, int, int, int] = (6, 4, 6, 6), radius: int = 18):
         super().__init__()
         self.radius = radius
+        self._look, self._sheet = None, None
         m = self.MARGIN
         col = QVBoxLayout(self)
         col.setContentsMargins(m + pad[0], m + pad[1], m + pad[2], m + pad[3])
@@ -171,11 +179,25 @@ class Card(QWidget):
 
     def paintEvent(self, _):
         m = self.MARGIN
-        soft.raised(QPainter(self), QRectF(self.rect()).adjusted(m, m, -m, -m), self.radius, 5, "#F0F6FD", "#E2ECF7")
+        look = (self.size(), self.devicePixelRatioF(), theme.dark)
+        if self._look != look:
+            # Kept as a picture: Qt repaints the card whenever anything on it moves, such as the playhead.
+            self._look, ratio = look, look[1]
+            self._sheet = QPixmap(QSize(round(self.width() * ratio), round(self.height() * ratio)))
+            self._sheet.setDevicePixelRatio(ratio)
+            self._sheet.fill(Qt.GlobalColor.transparent)
+            p = QPainter(self._sheet)
+            soft.raised(p, QRectF(self.rect()).adjusted(m, m, -m, -m), self.radius, 5, theme.CARD_TOP, theme.CARD_BOTTOM)
+            p.end()
+        QPainter(self).drawPixmap(0, 0, self._sheet)
 
 
 class ToolStrip(QToolBar):
     """A toolbar whose groups sit on raised plates."""
+
+    def minimumSizeHint(self):
+        """Never hold the window open: names, then the last tools, give way on narrow screens."""
+        return QSize(300, super().minimumSizeHint().height())
 
     def paintEvent(self, _):
         p, box = QPainter(self), QRectF()
@@ -208,7 +230,7 @@ class SoftSlider(QSlider):
         a, b = min(x, zero), max(x, zero)
         if b - a > 3 and self.isEnabled():
             soft.lit(p, QRectF(a, y - 3, b - a, 6), self.hue, 3, 2.5)
-        soft.raised(p, QRectF(x - 8, y - 8, 16, 16), 8, 2, "#FFFFFF", "#EEF4FB")
+        soft.raised(p, QRectF(x - 8, y - 8, 16, 16), 8, 2, theme.KNOB, theme.KNOB_LOW)
         if self.hasFocus() or self.underMouse():
             soft.focus(p, QRectF(x - 8, y - 8, 16, 16), 8)
 
@@ -259,7 +281,7 @@ class SliderRow(QWidget):
         row.setSpacing(8)
         name = label(text, "muted")
         name.setFixedWidth(LABEL_WIDTH)
-        name.setToolTip((tip + "\n" if tip else "") + "Double-click to reset")
+        self.setToolTip((tip + "\n" if tip else "") + "Double-click the name to reset.")
         name.mouseDoubleClickEvent = lambda e: self._emit(self._default)
         self.slider = NoScrollSlider(hue=hue)
         self.slider.setRange(round(lo / step), round(hi / step))
@@ -296,7 +318,7 @@ class SliderRow(QWidget):
 class ColorRow(QWidget):
     changed = Signal(str)
 
-    def __init__(self, text: str, opacity: bool = False):
+    def __init__(self, text: str, opacity: bool = False, tip: str = ""):
         super().__init__()
         self._color, self._opacity, self._text = "#FFFFFF", opacity, text
         row = QHBoxLayout(self)
@@ -305,6 +327,7 @@ class ColorRow(QWidget):
         name.setFixedWidth(LABEL_WIDTH)
         self.swatch = _Swatch(text)
         self.swatch.clicked.connect(self._pick)
+        self.setToolTip(f"{tip or text}. Click to choose.")
         row.addWidget(name)
         row.addWidget(self.swatch)
         row.addStretch(1)
@@ -316,12 +339,21 @@ class ColorRow(QWidget):
 
     def _pick(self):
         start = self._color
-        d = QColorDialog(QColor(start), self)
-        d.setWindowTitle(self._text)
-        d.setOption(QColorDialog.ColorDialogOption.ShowAlphaChannel, self._opacity)
-        d.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog)     # native ones do not report live
+        from .chrome import SoftDialog       # it is built from the controls in this file
+        frame, d = SoftDialog(self._text, self), QColorDialog(QColor(start))
+        Option = QColorDialog.ColorDialogOption
+        d.setOption(Option.ShowAlphaChannel, self._opacity)
+        d.setOptions(d.options() | Option.DontUseNativeDialog | Option.NoButtons)      # native ones do not report live
+        d.setWindowFlags(Qt.WindowType.Widget)
+        d.setStyleSheet("QDialog { background: transparent; }")
         d.currentColorChanged.connect(self._live)
-        if d.exec() != QColorDialog.DialogCode.Accepted:
+        frame.body.addWidget(d)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(button("Cancel", frame.reject))
+        row.addWidget(button("Use this colour", frame.accept, primary=True))
+        frame.body.addLayout(row)
+        if frame.exec() != frame.DialogCode.Accepted:
             self._live(QColor(start))
 
     def _live(self, c: QColor):
@@ -342,7 +374,7 @@ class _Swatch(QPushButton):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        soft.raised(p, QRectF(self.rect()).adjusted(3, 3, -4, -5), 9, 2, "#FFFFFF")
+        soft.raised(p, QRectF(self.rect()).adjusted(3, 3, -4, -5), 9, 2, theme.TOP_HOVER)
         r = self.rect().adjusted(6, 6, -7, -8)
         p.setClipPath(soft.rounded(QRectF(r), 6))
         if self.color.alpha() < 255:
@@ -374,7 +406,7 @@ class Segmented(QWidget):
         for key, text in options.items():
             b = SoftButton("" if icons else text, "segment")
             if icons:
-                b.setIcon(theme.icon(key))
+                theme.dress(b, key)
             b.setAccessibleName(text)
             b.setToolTip((tips or {}).get(key, text if icons else ""))
             b.setCheckable(True)
@@ -397,6 +429,7 @@ class Segmented(QWidget):
 
 def labelled(text: str, widget: QWidget) -> QWidget:
     w = QWidget()
+    w.setToolTip(widget.toolTip())
     row = QHBoxLayout(w)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(8)

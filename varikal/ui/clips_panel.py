@@ -1,0 +1,235 @@
+"""Line up sound and picture by the second, and manage extra sounds."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, QSignalBlocker, Qt, QThread, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
+
+from ..core.model import Sound
+from . import soft
+from .document import Document
+from .widgets import Form, NoScrollSpin, SliderRow, button, dress_mark, label, tool
+
+
+class Matcher(QThread):
+    """Finds where an added sound fits against the video's own sound."""
+
+    done = Signal(str, float, float)
+    failed = Signal(str)
+
+    def __init__(self, video: str, sound: Sound, base: float, parent=None):
+        super().__init__(parent)
+        self.video, self.sound, self.base = video, sound, base
+
+    def run(self):
+        from ..media import audio
+        from ..media.mix import find_offset
+        try:
+            by, sure = find_offset(*(audio.load(f, audio.SPEECH_RATE, 1) for f in (self.video, self.sound.path)))
+            self.done.emit(self.sound.id, self.base + by, sure)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class ClipCard(QWidget):
+    """One clip: its name, start time and, for sounds, volume and mute."""
+
+    match = Signal(str)
+
+    def __init__(self, doc: Document, clip: str, sound: Sound | None):
+        super().__init__()
+        self.doc, self.clip, self.sound = doc, clip, sound
+        col = QVBoxLayout(self)
+        col.setContentsMargins(14, 12, 12, 14)
+        col.setSpacing(7)
+        top = QHBoxLayout()
+        top.addWidget(dress_mark("film" if sound is None else "music" if sound.path else "volume"))
+        self.name = label("Picture" if sound is None else sound.name if sound.path else "Original sound")
+        self.name.setToolTip(sound.path if sound and sound.path else "From the video you opened")
+        top.addWidget(self.name, 1)
+        if sound is not None:
+            self.mute = tool("mute", "Silence this sound, here and in the saved video",
+                             lambda: doc.set_sound(clip, "Mute sound", muted=self.mute.isChecked()), checkable=True, size=16)
+            top.addWidget(self.mute)
+            if sound.path:
+                top.addWidget(tool("trash", "Remove this sound from the project. The file is kept",
+                                   lambda: doc.remove_sound(clip), size=16))
+        col.addLayout(top)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        at = label("Starts at", "muted")
+        self.at = NoScrollSpin()
+        self.at.setRange(-36000, 36000)
+        self.at.setDecimals(3)
+        self.at.setSingleStep(0.01)
+        self.at.setSuffix(" s")
+        self.at.setKeyboardTracking(False)
+        self.at.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.at.setAccessibleName(f"{self.name.text()} starts at")
+        self.at.setToolTip("Seconds from the start of the timeline. Type a time, or use the arrow keys for 0.01 s steps.\n"
+                           "Below zero leaves out the beginning. You can also drag the clip in the timeline.")
+        self.at.valueChanged.connect(lambda v: doc.move_clip(clip, v))
+        row.addWidget(at)
+        row.addWidget(self.at, 1)
+        col.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(2)
+        for by, text in ((-0.1, "−0.1"), (-0.01, "−0.01"), (0.01, "+0.01"), (0.1, "+0.1")):
+            b = button(text, lambda by=by: doc.move_clip(clip, doc.clip_offset(clip) + by),
+                       tip=f"Move {abs(by)} s {'earlier' if by < 0 else 'later'}")
+            b.setProperty("soft", "segment")
+            b.kind = "choice"
+            row.addWidget(b, 1)
+        col.addLayout(row)
+        if sound is not None:
+            self.gain = SliderRow("Volume", -30, 12, 0.5, " dB", 0.0, tip="Loudness of this sound in the mix")
+            self.gain.changed.connect(lambda v: doc.set_sound(clip, "Change volume", gain=v))
+            col.addWidget(self.gain)
+            if sound.path and doc.media and doc.media.has_audio:
+                self.fit = button("Match to the original sound", lambda: self.match.emit(clip),
+                                  tip="Listens for the same song in both and lines them up.\n"
+                                      "Use it for a studio track or a second microphone of the same performance.")
+                col.addWidget(self.fit)
+        self.show_values()
+
+    def show_values(self):
+        s = self.doc.project.sound(self.clip)
+        with QSignalBlocker(self.at):
+            self.at.setValue(self.doc.clip_offset(self.clip))
+        if s:
+            with QSignalBlocker(self.mute):
+                self.mute.setChecked(s.muted)
+            self.gain.set(s.gain)
+        self.update()
+
+    def mousePressEvent(self, _):
+        self.doc.select_clip(self.clip)
+
+    def paintEvent(self, _):
+        p, r = QPainter(self), QRectF(self.rect()).adjusted(3, 3, -3, -5)
+        soft.raised(p, r, 14, 3)
+        if self.doc.clip == self.clip:
+            soft.focus(p, r, 14)
+
+
+class ClipsPage(Form):
+    record = Signal()
+
+    def __init__(self, doc: Document):
+        super().__init__()
+        self.doc, self.cards, self._matcher = doc, {}, None
+        self.add(label("Drag the picture or a sound in the timeline to line them up, or set exact times here.", "muted", True))
+        self.holder = QWidget()
+        self.list = QVBoxLayout(self.holder)
+        self.list.setContentsMargins(0, 0, 0, 0)
+        self.list.setSpacing(2)
+        self.add(self.holder)
+        self.follow = QCheckBox("Captions move with their sound")
+        self.follow.setChecked(True)
+        self.follow.setToolTip("On: moving the sung track carries its captions along, so they stay on the words.\n"
+                               "Off: captions stay where they are.")
+        self.follow.toggled.connect(lambda v: setattr(doc, "follow_sound", v))
+        self.add(self.follow)
+        self.reset = button("Put everything back in step", self._reset, tip="Picture and original sound start together at zero again")
+        self.add(self.reset)
+        self.heading("Add a sound")
+        self.mic = button("Record a microphone…", self.record.emit, tip="Sing or speak over the video and record it")
+        self.file = button("Add a sound file…", self.choose, tip="A studio version, music or a voice-over from a file")
+        self.add(self.mic)
+        self.add(self.file)
+        self.finish()
+        doc.clips_changed.connect(self._refresh)
+        doc.project_changed.connect(self._rebuild)
+        doc.clip_selected.connect(self._refresh)
+        self._rebuild()
+
+    def _wanted(self) -> list[tuple[str, Sound | None]]:
+        m = self.doc.media
+        if not m:
+            return []
+        return ([("video", None)] if m.has_video else []) + [
+            (s.id, s) for s in self.doc.project.sounds if s.path or m.has_audio]
+
+    def _rebuild(self):
+        for c in self.cards.values():
+            c.hide()
+            c.deleteLater()
+        self.cards = {}
+        for key, sound in self._wanted():
+            card = ClipCard(self.doc, key, sound)
+            card.match.connect(self._match)
+            self.cards[key] = card
+            self.list.addWidget(card)
+        for w in (self.mic, self.file):
+            w.setEnabled(self.doc.media is not None)
+        self._refresh()
+
+    def _refresh(self):
+        if [k for k, _ in self._wanted()] != list(self.cards):
+            self._rebuild()
+            return
+        for c in self.cards.values():
+            c.show_values()
+        self.reset.setEnabled(any(self.doc.clip_offset(k) for k in self.cards))
+
+    def _reset(self):
+        with self.doc.edit("Back in step", "video_offset", "sounds", "cues"):
+            for key, s in self._wanted():
+                if s is None or not s.path:
+                    self.doc.place_clip(key, 0.0)
+
+    def choose(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        from ..media.probe import AUDIO_TYPES, VIDEO_TYPES
+        kinds = " ".join("*" + e for e in AUDIO_TYPES + VIDEO_TYPES)
+        path, _ = QFileDialog.getOpenFileName(self, "Add a sound", str(Path(self.doc.project.video).parent), f"Sound or video ({kinds})")
+        if path:
+            self.add_file(path)
+
+    def add_file(self, path: str):
+        from ..media.probe import MediaError, probe
+        try:
+            if not probe(path).has_audio:
+                raise MediaError(f"{Path(path).name} has no sound in it.")
+        except MediaError as e:
+            self.doc.notice.emit(str(e))
+            return
+        self.doc.add_sound(path, Path(path).stem)
+
+    def _match(self, clip: str):
+        s = self.doc.project.sound(clip)
+        if self._matcher is not None or s is None:
+            return
+        first = next((x for x in self.doc.project.sounds if not x.path), None)
+        self.cards[clip].fit.setText("Listening…")
+        self.cards[clip].fit.setEnabled(False)
+        self._matcher = Matcher(self.doc.project.video, s, first.offset if first else 0.0, self)
+        self._matcher.done.connect(self._matched)
+        self._matcher.failed.connect(self.doc.notice.emit)
+        self._matcher.finished.connect(self._over)
+        self._matcher.start()
+
+    def _matched(self, clip: str, at: float, sure: float):
+        if not self.doc.project.sound(clip):
+            return
+        if sure < 0.6:
+            self.doc.notice.emit("These two do not sound like the same performance, so nothing was moved. "
+                                 "Drag the clip in the timeline instead.")
+            return
+        self.doc.move_clip(clip, at)
+        self.doc.notice.emit(f"Lined up at {at:.2f} s. If you hear an echo, mute one of the two sounds.")
+
+    def _over(self):
+        self._matcher = None
+        for c in self.cards.values():
+            if hasattr(c, "fit"):
+                c.fit.setText("Match to the original sound")
+                c.fit.setEnabled(True)
+
+    def close_down(self):
+        if self._matcher is not None:
+            self._matcher.wait()
