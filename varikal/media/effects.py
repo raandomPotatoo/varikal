@@ -20,10 +20,10 @@ PRESETS: dict[str, dict] = {
     "Slowed and reverb": dict(tempo=0.85, pitch=-2.0, reverb=0.35, reverb_size=0.8, bass=2.0, treble=-1.5),
     "Nightcore": dict(tempo=1.2, pitch=3.0, treble=2.0),
     "Clear vocals": dict(highpass=90.0, presence=3.0, comp_on=True, comp_threshold=-20.0, comp_makeup=3.0),
-    "Clean recording": dict(denoise=0.6, rumble=0.5, deess=0.4),
-    "Studio voice": dict(denoise=0.5, rumble=0.5, deess=0.5, warmth=1.5, presence=2.5, air=2.0, comp_on=True,
+    "Clean recording": dict(denoise=0.6, pops=0.5, rumble=0.5, deess=0.4),
+    "Studio voice": dict(denoise=0.5, pops=0.5, rumble=0.5, deess=0.5, warmth=1.5, presence=2.5, air=2.0, comp_on=True,
                          comp_threshold=-22.0, comp_makeup=4.0, reverb=0.08, reverb_size=0.4),
-    "Karaoke stage": dict(denoise=0.4, rumble=0.5, deess=0.4, presence=2.0, comp_on=True, comp_threshold=-24.0,
+    "Karaoke stage": dict(denoise=0.4, pops=0.5, rumble=0.5, deess=0.4, presence=2.0, comp_on=True, comp_threshold=-24.0,
                           comp_ratio=4.0, comp_makeup=5.0, reverb=0.28, reverb_size=0.7, echo=0.14, echo_time=0.28, double=0.25),
     "Loud for phones": dict(highpass=60.0, comp_on=True, comp_threshold=-22.0, comp_ratio=4.0,
                             comp_makeup=6.0, presence=2.0),
@@ -35,15 +35,17 @@ PRESETS: dict[str, dict] = {
 
 def baked(fx: AudioFx) -> tuple:
     """The settings that need the whole recording. Everything else can change while it plays."""
-    return (fx.tempo, fx.pitch, fx.character, fx.denoise, fx.deess) if fx.enabled else (1.0, 0.0, 0.0, 0.0, 0.0)
+    return (fx.tempo, fx.pitch, fx.character, fx.denoise, fx.deess, fx.pops) if fx.enabled else (1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 def stretch(audio: np.ndarray, fx: AudioFx, rate: int = RATE) -> np.ndarray:
     """Clean the sound, then apply tempo and pitch. Pitch does not change length; tempo does."""
     if not fx.enabled:
         return audio
-    if fx.denoise or fx.deess:
-        audio = clean(audio, fx.denoise, fx.deess, rate)
+    if fx.pops:
+        audio = declick(audio, fx.pops, rate)       # first, so that clicks are not taken for part of the noise
+    if fx.denoise or fx.deess or fx.pops:
+        audio = clean(audio, fx.denoise, fx.deess, rate, fx.pops)
     if abs(fx.tempo - 1) < 1e-6 and not fx.pitch and not fx.character:
         return audio
     faster = 1.0
@@ -88,8 +90,86 @@ def _smooth(x: np.ndarray, n: int, axis: int) -> np.ndarray:
     return ((total[tuple(hi)] - total[tuple(lo)]) / n).astype(np.float32)
 
 
-def clean(audio: np.ndarray, denoise: float, deess: float, rate: int = RATE) -> np.ndarray:
-    """Turn down steady noise, and sharp s sounds, in the moments and at the pitches where they are.
+def declick(audio: np.ndarray, amount: float, rate: int = RATE) -> np.ndarray:
+    """Draw a smooth line over clicks: jumps of a few thousandths of a second that stand out from both sides.
+
+    The start of a drum or a consonant is as sudden, but what follows it is loud too, so it is left alone.
+    """
+    out, n = audio.copy(), audio.shape[1]
+    step, over = rate // 1000, 26 - 18 * amount             # one millisecond; how far a click must stand out
+    blocks = n // step
+    if blocks < 40:
+        return out
+    for ch in out:
+        rough = np.abs(np.diff(ch, 3, prepend=[0.0] * 3)).astype(np.float32)      # hears clicks, hardly hears notes
+        peak = rough[:blocks * step].reshape(blocks, step).max(axis=1)
+        padded = np.pad(peak, 16, mode="edge")
+        view = np.lib.stride_tricks.sliding_window_view(padded, 12)
+        before, after = np.median(view[:blocks], axis=1), np.percentile(view[20:20 + blocks], 70, axis=1)
+        hit = peak > over * np.maximum(np.maximum(before, after), 2e-5)
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], hit.astype(np.int8), [0]])))
+        for a, b in edges.reshape(-1, 2):
+            if b - a > 6:
+                continue
+            usual = 5 * max(before[a], after[b - 1], 4e-6)
+            where = np.flatnonzero(rough[a * step:b * step] > usual)
+            lo, hi = a * step + where[0] - 6, a * step + where[-1] + step       # a click fades for about as long again
+            if lo >= _ROOM and hi <= n - _ROOM:
+                ch[lo:hi] = _fill(ch[lo - _ROOM:hi + _ROOM].astype(np.float64), _ROOM, _ROOM + hi - lo)
+    return out
+
+
+_ROOM = 1600        # samples on each side of a click that are looked at to repair it
+
+
+def _fill(x: np.ndarray, a: int, b: int) -> np.ndarray:
+    """What most likely belongs in ``x[a:b]``, going by the sound on both sides of it.
+
+    A voice repeats itself almost exactly from one vibration to the next, so the nearest one that fits is
+    borrowed, and only the difference is worked out.
+    """
+    near = 250
+    lo, hi = a - near, b + near
+    keep = np.ones(hi - lo)
+    keep[near:near + b - a] = 0                                 # the click itself is not compared
+    want = x[lo:hi] * keep
+    fits = np.correlate(x, want, "valid")                       # one for every place in ``x``
+    power = np.correlate(x * x, keep, "valid")
+    starts = np.arange(len(fits))
+    whole = (starts + near + b - a <= a) | (starts + near >= b)     # what is borrowed must not contain the click
+    alike = np.where(whole, fits / np.sqrt(power * (want @ want) + 1e-20), 0.0)
+    at = int(alike.argmax())
+    copy = x[at:at + hi - lo] * (fits[at] / (power[at] + 1e-12)) if alike[at] > 0.5 else np.zeros(hi - lo)
+    left = x[lo:hi] - copy
+    return copy[near:near + b - a] + _predict(left, near, near + b - a)
+
+
+def _predict(x: np.ndarray, a: int, b: int, order: int = 40) -> np.ndarray:
+    """The smoothest continuation through ``x[a:b]``, given how each sample follows from the ones before it."""
+    sides = [s * np.hanning(len(s)) for s in (x[:a], x[b:])]
+    r = sum(np.correlate(s, s, "full")[len(s) - 1:len(s) + order] for s in sides)
+    r[0] = r[0] * (1 + 1e-4) + 1e-9
+    apart = np.abs(np.subtract.outer(np.arange(order), np.arange(order)))
+    steps = np.concatenate([[1.0], -np.linalg.solve(r[apart], r[1:])])
+    # Choose the missing samples so that the surprise in every step that touches them is as small as possible.
+    rows = np.arange(a, b + order)
+    lag = rows[:, None] - np.arange(a, b)[None]
+    m = np.where((lag >= 0) & (lag <= order), steps[np.clip(lag, 0, order)], 0.0)
+    known = x.copy()
+    known[a:b] = 0
+    return np.linalg.lstsq(m, -np.convolve(known, steps)[rows], rcond=None)[0]
+
+
+def _bursts(low: np.ndarray, body: np.ndarray, amount: float) -> np.ndarray:
+    """How many dB to turn down the lowest notes in each window, where breath hits the microphone."""
+    view = np.lib.stride_tricks.sliding_window_view(np.pad(low, 45, mode="edge"), 91)
+    usual = np.maximum(np.median(view, axis=1), body * 0.1)        # half a second to each side
+    over = 10 * np.log10((low + 1e-9) / (usual + 1e-9)) - (14 - 8 * amount)
+    return _smooth(np.clip(over * 1.5, 0, 30), 3, 0)
+
+
+def clean(audio: np.ndarray, denoise: float, deess: float, rate: int = RATE, pops: float = 0.0) -> np.ndarray:
+    """Turn down steady noise, sharp s sounds and bursts of breath, in the moments and at the pitches where they are.
 
     Both channels get the same treatment, so the stereo picture does not wander.
     """
@@ -100,7 +180,8 @@ def clean(audio: np.ndarray, denoise: float, deess: float, rate: int = RATE) -> 
     noise = _noise_floor(padded, frames) if denoise else None
     hz = np.fft.rfftfreq(_N, 1 / rate)
     sharp, body = (hz >= 5000) & (hz <= 11000), (hz >= 300) & (hz <= 4000)
-    around, block = 6, 1200             # windows of context, so the blocks join without a seam
+    deep = (hz > 0) & (hz <= 110)
+    around, block = 50 if pops else 6, 1200             # windows of context, so the blocks join without a seam
     for a in range(0, frames, block):
         b = min(frames, a + block)
         lo, hi = max(0, a - around), min(frames, b + around)
@@ -115,6 +196,10 @@ def clean(audio: np.ndarray, denoise: float, deess: float, rate: int = RATE) -> 
             over = 10 * np.log10((power[:, sharp].sum(1) + 1e-9) / (power[:, body].sum(1) + 1e-9)) + 4
             down = _smooth(np.clip(over * 1.2, 0, 16) * deess, 3, 0)
             gain[:, sharp] *= (10 ** (-down / 20))[:, None]
+        if pops:
+            down = _bursts(power[:, deep].sum(1), power[:, body].sum(1), pops)
+            gain[:, deep] *= (10 ** (-down / 20))[:, None]
+            gain[:, 0] *= 10 ** (-down / 20)
         waves = np.fft.irfft(spec * gain, _N, axis=2).astype(np.float32)[:, a - lo:b - lo] * _WINDOW / 2
         for k in range(4):              # every fourth window lies end to end with the next
             row = waves[:, k::4]

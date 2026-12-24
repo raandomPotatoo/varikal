@@ -172,7 +172,7 @@ def test_every_sound_setting_changes_the_sound():
     t = np.arange(2 * R) / R
     x = (0.3 * np.sin(2 * np.pi * 220 * t) * (np.sin(9 * t) > 0) + rng.normal(size=len(t)) * 0.02).astype("f4")
     x = np.stack([x, x])
-    for key, v in dict(denoise=.5, rumble=.8, hum=50, deess=1.0, gate=.8, character=2, warmth=6, air=6, drive=.5, double=.8).items():
+    for key, v in dict(denoise=.5, pops=1.0, rumble=.8, hum=50, deess=1.0, gate=.8, character=2, warmth=6, air=6, drive=.5, double=.8).items():
         fx = AudioFx(**{key: v})
         assert not fx.is_neutral(), key
         assert np.abs(effects.treat(x, fx) - x).max() > 1e-3, key
@@ -346,3 +346,22 @@ def test_scrolling_a_page_leaves_its_lists_alone(window):
         QApplication.sendEvent(box, QWheelEvent(at, QPointF(box.mapToGlobal(at.toPoint())), QPoint(), QPoint(0, -120),
                                                 Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
     assert box.currentIndex() == 0 and page.verticalScrollBar().value() > 0
+
+
+def test_pops_and_clicks_are_repaired_and_a_clean_voice_is_not_touched():
+    t, rng = np.arange(8 * R) / R, np.random.default_rng(3)
+    turn = 2 * np.pi * np.cumsum(170 * (1 + 0.02 * np.sin(2 * np.pi * 5 * t))) / R
+    voice = (sum(np.sin(k * turn + k) / k for k in range(1, 25)) * 0.12 * np.clip(np.sin(2 * np.pi * 0.4 * t) * 4, 0, 1)
+             + rng.normal(size=len(t)) * 0.001).astype("f4")
+    fx = AudioFx(pops=0.5)
+    fixed = lambda x: effects.stretch(np.stack([x, x]), fx)[0]
+    assert np.abs(fixed(voice) - voice).max() < 1e-4
+    clicks, places = voice.copy(), range(R, 7 * R, 9011)
+    for i in places:
+        clicks[i:i + 25] += 0.35 * np.exp(-np.arange(25) / 8)
+    left = np.array([np.abs((fixed(clicks) - voice)[i - 20:i + 80]).max() for i in places])
+    assert (left < 0.1).mean() > 0.9 and np.median(left) < 0.03
+    thump = np.zeros_like(voice)
+    thump[3 * R:3 * R + 3800] = 0.5 * np.sin(2 * np.pi * 55 * np.arange(3800) / R) * np.hanning(3800)
+    assert db((fixed(voice + thump) - voice)[3 * R:3 * R + 3800]) < db(thump[3 * R:3 * R + 3800]) - 5
+    assert {effects.PRESETS[k].get("pops") for k in ("Clean recording", "Studio voice", "Karaoke stage")} == {0.5}

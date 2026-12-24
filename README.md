@@ -8,7 +8,7 @@ Everything runs on your computer. The internet is used only to download the spee
 
 ## Install
 
-**Windows 10 or 11:** run `Varikal-Setup-1.3.0.exe`. Python is included and no administrator password is needed.
+**Windows 10 or 11:** run `Varikal-Setup-1.3.1.exe`. Python is included and no administrator password is needed.
 The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
 (about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.
@@ -80,7 +80,7 @@ lines up two recordings of the same performance by itself. Captions follow the s
 
 **Sound > Effects** works on everything together, or on one sound: choose it beside *Change*.
 
-- **Clean up**: steady noise, rumble, electric hum, sharp s sounds and silence between phrases. *Clean up this sound* is a good start.
+- **Clean up**: steady noise, pops and clicks, rumble, electric hum, sharp s sounds and silence between phrases. *Clean up this sound* is a good start.
 - **Character**: a bigger or smaller voice on the same notes, warmth, air, grit and doubling.
 - Pitch, speed, reverb, echo, tone, compression and level, as well as ready-made sounds.
 

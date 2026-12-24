@@ -212,6 +212,7 @@ class AudioFx:
     denoise: float = 0.0      # 0..1, steady noise such as hiss and fans
     rumble: float = 0.0       # 0..1, deep noise such as wind, traffic and handling
     hum: int = 0              # mains hum: 0 is off, else 50 or 60 Hz
+    pops: float = 0.0         # 0..1, clicks, crackle and bursts of breath on the microphone
     deess: float = 0.0        # 0..1, sharp s and sh
     gate: float = 0.0         # 0..1, silence between phrases
     # Character of the voice
@@ -235,7 +236,7 @@ class AudioFx:
         return not any([
             self.pitch, abs(self.tempo - 1) > 1e-6, self.gain, self.highpass > 20, self.bass,
             self.presence, self.treble, self.comp_on, self.reverb, self.echo,
-            self.denoise, self.rumble, self.hum, self.deess, self.gate, self.character, self.warmth, self.air,
+            self.denoise, self.pops, self.rumble, self.hum, self.deess, self.gate, self.character, self.warmth, self.air,
             self.drive, self.double,
         ])
 

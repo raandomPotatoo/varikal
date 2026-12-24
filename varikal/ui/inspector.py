@@ -25,7 +25,7 @@ from .widgets import ColorRow, Form, Segmented, SliderRow, SoftButton, button, l
 
 WEIGHTS = {"Light": 300, "Regular": 400, "Medium": 500, "Semibold": 600, "Bold": 700, "Extra bold": 800, "Black": 900}
 
-TIDY = {"enabled": True, "denoise": 0.6, "rumble": 0.5, "deess": 0.4}      # what one press of Clean up sets
+TIDY = {"enabled": True, "denoise": 0.6, "pops": 0.5, "rumble": 0.5, "deess": 0.4}      # what one press of Clean up sets
 
 
 class FontBox(QComboBox):
@@ -423,10 +423,12 @@ class Inspector(QWidget):
         hue = "blue"
         f.heading("Clean up")
         self.tidy = button("Clean up this sound", lambda: self.doc.set_fx(TIDY, "Clean up sound"),
-                           tip="Less noise and rumble and softer s sounds, as a start. Then adjust below.")
+                           tip="Less noise, pops, clicks and rumble, and softer s sounds, as a start. Then adjust below.")
         f.add(self.tidy)
         knob("denoise", "Noise", 0, 100, 1, " %", 100, tip="Takes away steady noise such as hiss, a fan or an air conditioner.\n"
              "High settings can make a voice sound thin or watery.")
+        knob("pops", "Pops, clicks", 0, 100, 1, " %", 100, tip="Repairs clicks and crackle, and softens the thump of p and b on the microphone.\n"
+             "Best on a voice alone: high settings can weaken a bass drum.")
         knob("rumble", "Rumble", 0, 100, 1, " %", 100, tip="Takes away deep noise such as wind, traffic and bumps on the microphone.\n"
              "Above half it also thins low voices and bass.")
         self.hum = Segmented({"0": "Off", "50": "50 Hz", "60": "60 Hz"}, {
