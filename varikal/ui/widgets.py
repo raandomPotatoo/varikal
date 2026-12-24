@@ -7,7 +7,7 @@ import re
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QProgressBar,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from . import soft, theme
@@ -513,3 +513,12 @@ class Form(QScrollArea):
 
     def finish(self):
         self.column.addStretch(1)
+        for box in self.findChildren(QComboBox):
+            box.installEventFilter(self)
+
+    def eventFilter(self, obj, e):
+        """Scrolling the page must not change a list that happens to be under the pointer."""
+        if e.type() == QEvent.Type.Wheel and isinstance(obj, QComboBox):
+            QApplication.sendEvent(self.verticalScrollBar(), e)
+            return True
+        return super().eventFilter(obj, e)

@@ -331,3 +331,18 @@ def test_karaoke_track_from_the_song_follows_its_cuts(make_video):
     a, b = p.tracks()["original"], p.tracks()[lane]
     assert [(x.offset, x.begin, x.end, x.speed) for x in a] == [(x.offset, x.begin, x.end, x.speed) for x in b]
     assert all(x.backing for x in b) and p.sung_track() == "original"
+
+
+def test_scrolling_a_page_leaves_its_lists_alone(window):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    w = window
+    w.inspector.show_page("Effects")
+    page, box = w.inspector.stack.currentWidget().currentWidget(), w.inspector.fx_target
+    QTest.qWait(30)
+    at = QPointF(box.rect().center())
+    for _ in range(3):
+        QApplication.sendEvent(box, QWheelEvent(at, QPointF(box.mapToGlobal(at.toPoint())), QPoint(), QPoint(0, -120),
+                                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    assert box.currentIndex() == 0 and page.verticalScrollBar().value() > 0
