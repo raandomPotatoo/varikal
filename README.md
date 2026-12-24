@@ -8,7 +8,7 @@ Everything runs on your computer. The internet is used only to download the spee
 
 ## Install
 
-**Windows 10 or 11:** run `Varikal-Setup-1.2.0.exe`. Python is included and no administrator password is needed.
+**Windows 10 or 11:** run `Varikal-Setup-1.2.1.exe`. Python is included and no administrator password is needed.
 The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
 (about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.

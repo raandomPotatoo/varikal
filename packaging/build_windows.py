@@ -26,7 +26,9 @@ MINGW = "x86_64-w64-mingw32-"
 # Parts of Qt and Python the app never loads. Leaving them out halves the size.
 QT_SPARE = re.compile(r"(Qml|Quick|Designer|Help|Sql|Test|UiTools|Network|DBus|Concurrent|PrintSupport|Xml|OpenGL|VirtualKeyboard|ShaderTools|Labs|Lottie|pyside6qml|vcamp)")
 QT_PLUGINS = ("platforms", "styles", "imageformats", "iconengines")
-PY_SPARE = ("test", "idlelib", "tkinter", "turtledemo", "lib2to3", "ensurepip")
+PY_SPARE = ("test", "idlelib", "tkinter", "turtledemo", "lib2to3", "ensurepip", "__phello__")
+# Only of use to people building or testing the libraries themselves.
+DEV_ONLY = (".pyi", ".pxd", ".pyx", ".h", ".hpp", ".lib", ".cmake")
 
 
 def fetch(work: Path) -> tuple[Path, Path]:
@@ -58,6 +60,8 @@ def lay_out(app: Path, python: Path, wheels: Path) -> list[str]:
             for name in z.namelist():
                 parts = name.split("/")
                 if name.endswith("/") or parts[0].endswith(".data"):
+                    continue
+                if parts[0] != "pip" and ("tests" in parts[:-1] or name.endswith(DEV_ONLY)):
                     continue
                 if parts[0] == "PySide6" and (parts[1] in ("qml", "typesystems", "glue", "include", "translations", "metatypes", "scripts", "doc", "support")
                                               and len(parts) > 2 or name.endswith((".exe", ".pyi", ".lib"))
