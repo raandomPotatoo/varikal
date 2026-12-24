@@ -36,7 +36,8 @@ def core_tracks(p: Project) -> set[str]:
 
     Cutting the video cuts these. Background music and other extras play on.
     """
-    return {"video", "original", p.sung_track()}
+    links = {x.link for x in p.shots if x.link}
+    return {"video", "original", p.sung_track()} | {s.track for s in p.sounds if s.link in links}
 
 
 def _put(p: Project, tracks: dict[str, list[Piece]]):
@@ -65,7 +66,7 @@ def _tail(piece: Piece, t: float) -> Piece:
     """What is left of ``piece`` from ``t`` on, as a new piece."""
     right = copy(piece)
     _keep_lane(right)
-    right.id, right.begin, right.offset, right.fade_in = new_id(), piece.begin + t - piece.offset, t, 0.0
+    right.id, right.begin, right.offset, right.fade_in = new_id(), piece.source(t), t, 0.0
     right.fade_out = min(piece.fade_out, right.long)
     return right
 
@@ -73,7 +74,7 @@ def _tail(piece: Piece, t: float) -> Piece:
 def _head(piece: Piece, t: float):
     """Shorten ``piece`` so it ends at ``t``."""
     _keep_lane(piece)
-    piece.end, piece.fade_out = piece.begin + t - piece.offset, 0.0
+    piece.end, piece.fade_out = piece.source(t), 0.0
     piece.fade_in = min(piece.fade_in, piece.long)
 
 
@@ -325,7 +326,7 @@ def stretch(p: Project, piece_id: str, side: str, to: float, long_of) -> float:
     near = [x for x in links if abs((x.offset if side == "start" else x.stop) - (one.offset if side == "start" else one.stop)) < 0.05]
     if side == "start":
         a = one.offset
-        to = max(min(to, max(a, one.stop - SHORTEST)), a - min(x.begin for x in near))
+        to = max(min(to, max(a, one.stop - SHORTEST)), a - min(x.begin / x.speed for x in near))
         if to > a:
             remove(p, a, to, {x.track for x in near})
         elif to < a:
@@ -333,17 +334,17 @@ def stretch(p: Project, piece_id: str, side: str, to: float, long_of) -> float:
             ends = {x.id: x.end for x in near}
             _open(p, a, by, skip=ids)
             for x in near:
-                x.begin, x.end = x.begin - by, ends[x.id]
+                x.begin, x.end = x.begin - by * x.speed, ends[x.id]
     else:
         b = one.stop
-        room = min(long_of(x) - x.end for x in near)
+        room = min((long_of(x) - x.end) / x.speed for x in near)
         to = min(max(to, min(b, one.offset + SHORTEST)), b + max(0.0, room))
         if to < b:
             remove(p, to, b, {x.track for x in near})
         elif to > b:
             _open(p, b, to - b, skip={x.id for x in near})
             for x in near:
-                x.end += to - b
+                x.end += (to - b) * x.speed
     _put(p, p.tracks())
     p.sort()
     return to
@@ -358,11 +359,11 @@ def edge_limits(p: Project, piece_id: str, side: str, long_of) -> tuple[list[str
     for x in together:
         others = [y for y in p.tracks()[x.track] if y is not x]
         if side == "start":
-            lo = max([lo, x.offset - x.begin] + [y.stop for y in others if y.stop <= x.offset + E])
+            lo = max([lo, x.offset - x.begin / x.speed] + [y.stop for y in others if y.stop <= x.offset + E])
             hi = min(hi, x.stop - SHORTEST)
         else:
             lo = max(lo, x.offset + SHORTEST)
-            hi = min([hi, x.offset - x.begin + long_of(x)] + [y.offset for y in others if y.offset >= x.stop - E])
+            hi = min([hi, x.offset + (long_of(x) - x.begin) / x.speed] + [y.offset for y in others if y.offset >= x.stop - E])
     return [x.id for x in together], min(lo, at), max(hi, at)
 
 
@@ -371,9 +372,9 @@ def move_edge(p: Project, ids: list[str], side: str, t: float):
     for x in p.pieces():
         if x.id in ids:
             if side == "start":
-                x.begin, x.offset = max(0.0, x.begin + t - x.offset), t
+                x.begin, x.offset = max(0.0, x.source(t)), t
             else:
-                x.end = x.begin + t - x.offset
+                x.end = x.source(t)
             x.fade_in, x.fade_out = min(x.fade_in, x.long), min(x.fade_out, x.long)
 
 
@@ -432,6 +433,49 @@ def reorder(p: Project, piece_id: str, to: float):
     shift(p, others, words[1] - words[0], passed)
     _put(p, p.tracks())
     p.sort()
+
+
+def set_speed(p: Project, piece_id: str, speed: float):
+    """Play a piece and what is linked to it faster or slower. Its captions keep up and the rest makes room."""
+    one, links = p.piece(piece_id), group(p, piece_id, True)
+    if one is None or abs(one.speed - speed) < 1e-6:
+        return
+    main, ids, ratio = leads(p, links), {x.id for x in links}, one.speed / speed
+    a, old, sung = one.offset, one.stop, p.sung_track()
+    scale = lambda t: a + (t - a) * ratio
+    by, tracks = scale(old) - old, p.tracks()
+    if any(x.track == sung for x in links):
+        _split_cues(p, a, old)
+        for c in p.cues:
+            if a <= _middle(c) < old:
+                for w in c.words:
+                    w.start, w.end = scale(w.start), scale(w.end)
+                c.start, c.end = scale(c.start), scale(c.end)
+            elif main and _middle(c) >= old:
+                c.shift(by)
+    for name, lane in tracks.items() if main else ():
+        rest = [x for x in lane if x.id not in ids]
+        if by < 0 and any(x.offset < old - E and x.stop > a + E for x in rest):
+            continue                # something plays on here
+        later = {x.id for x in rest if x.offset >= old - E}
+        words = {c.id for c in p.cues if _middle(c) >= old} if later and name == sung and not any(x.id in ids for x in lane) else set()
+        shift(p, later, words, by)
+    for x in links:
+        x.offset, x.speed = scale(x.offset), speed
+        x.fade_in, x.fade_out = min(x.fade_in, x.long), min(x.fade_out, x.long)
+    _put(p, p.tracks())
+    p.sort()
+
+
+def mirror_track(p: Project, track: str, path: str, name: str) -> str:
+    """Add a sound made from another one, piece for piece, so both stay in step. Returns its track."""
+    lane, new = new_id(), []
+    for x in p.tracks().get(track, []):
+        y = copy(x)
+        y.id, y.lane, y.path, y.name, y.gain, y.muted, y.backing = new_id(), lane, path, name, 0.0, False, True
+        new.append(y)
+    p.sounds += new
+    return lane
 
 
 def _open(p: Project, t: float, long: float, skip: set[str] = frozenset()):

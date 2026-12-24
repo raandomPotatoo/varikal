@@ -19,16 +19,19 @@ from ..media.probe import MediaError, MediaInfo
 from ..text.learner import SpellingLearner
 from ..text.phonetic import similarity
 
-SECTIONS = {"cues": "cues_changed", "style": "style_changed", "fx": "fx_changed", "grade": "grade_changed",
+SECTIONS = {"cues": "cues_changed", "style": "style_changed", "fx": "fx_changed", "track_fx": "track_fx_changed", "grade": "grade_changed",
             "frame": "frame_changed", "shots": "clips_changed", "sounds": "clips_changed", "linked": "clips_changed"}
 CLIPS = ("shots", "sounds", "linked", "cues")      # what cutting and moving may change
 UNDO_LIMIT = 200
+PHOTO = 4.0         # seconds a photo stays when it is added; drag its end to change that
 
 
 class Document(QObject):
     cues_changed = Signal()
     style_changed = Signal()
     fx_changed = Signal()
+    track_fx_changed = Signal()     # settings of one sound
+    fx_target_changed = Signal()
     grade_changed = Signal()
     frame_changed = Signal()
     clips_changed = Signal()        # a sound or the picture was moved, added, muted or removed
@@ -49,6 +52,7 @@ class Document(QObject):
         self.selection: list[str] = []
         self.clip = ""                      # the id of the piece of picture or sound that is chosen, or nothing
         self.marks: tuple[float | None, float | None] = (None, None)      # a stretch marked in the timeline
+        self._fx_target = ""                # the sound the effects page changes; empty means everything together
         self.ripple = False                 # resizing or moving something takes everything after it along
         self.follow_sound = True            # captions move along with the sound they were timed to
         self.style_scope = "all"            # or "selected"
@@ -69,7 +73,7 @@ class Document(QObject):
         self.flush()
         self.project, self.media = project, media
         missing = settle(project, media) if media else []
-        self.selection, self.clip, self.marks = [], "", (None, None)
+        self.selection, self.clip, self.marks, self._fx_target = [], "", (None, None), ""
         self._undo, self._redo, self._open = [], [], None
         self.dirty = False
         self._remember_text()
@@ -288,9 +292,28 @@ class Document(QObject):
         if cues:
             self.style_changed.emit()
 
+    @property
+    def fx_target(self) -> str:
+        return self._fx_target if self._fx_target in self.project.tracks() else ""
+
+    def aim_fx(self, track: str):
+        """Choose which sound the effects page changes."""
+        self._fx_target = track
+        self.fx_target_changed.emit()
+
+    def current_fx(self) -> AudioFx:
+        t = self.fx_target
+        return self.project.track_fx.get(t, AudioFx()) if t else self.project.fx
+
     def set_fx(self, values: dict, label: str = "Change audio"):
-        with self.edit(label, "fx", merge="fx:" + ",".join(sorted(values))):
-            self.project.fx = AudioFx.from_dict({**asdict(self.project.fx), **values})
+        t = self.fx_target
+        with self.edit(label, "track_fx" if t else "fx", merge=f"fx:{t}:" + ",".join(sorted(values))) as p:
+            new = AudioFx.from_dict({**asdict(self.current_fx()), **values})
+            if t:
+                new.tempo = 1.0         # speed belongs to the whole video or to a clip
+                p.track_fx[t] = new
+            else:
+                p.fx = new
 
     def set_grade(self, values: dict, label: str = "Adjust picture", merge: str = ""):
         with self.edit(label, "grade", merge=merge or "grade:" + ",".join(sorted(values))):
@@ -318,7 +341,7 @@ class Document(QObject):
     @property
     def canvas(self) -> tuple[int, int]:
         """Size of the finished video."""
-        return self.project.frame.size(self.media.width, self.media.height) if self.media else (0, 0)
+        return self.project.canvas(self.media) if self.media else (0, 0)
 
     def select_clip(self, clip: str):
         if clip != self.clip:
@@ -387,6 +410,15 @@ class Document(QObject):
         self.select_clip(s.id)
         return s.id
 
+    def add_backing(self, path: str, name: str, like: str = "") -> str:
+        """Add music to sing to, from zero or in step with the sound it was ``like`` made from. Returns its track."""
+        with self.edit("Add karaoke track", "sounds") as p:
+            if like:
+                return edit.mirror_track(p, like, path, name)
+            s = Sound(path=path, name=name, end=info_of(path).duration, backing=True)
+            p.sounds.append(s)
+            return s.track
+
     def set_sound(self, track: str, label: str = "Change sound", **values):
         """Change every piece of a sound."""
         with self.edit(label, "sounds", merge=f"sound:{track}:" + ",".join(values)):
@@ -402,6 +434,18 @@ class Document(QObject):
                 for k, v in values.items():
                     if hasattr(x, k):
                         setattr(x, k, min(v, x.long) if k.startswith("fade") else v)
+
+    def set_speed(self, clip: str, speed: float):
+        with self.edit("Change clip speed", *CLIPS, merge="speed:" + clip) as p:
+            edit.set_speed(p, clip, min(4.0, max(0.25, speed)))
+
+    def place_picture(self, clips: list[str], **values):
+        """Turn, mirror, zoom or move the picture of some clips."""
+        with self.edit("Place picture", "shots", merge="place:" + ",".join(clips) + ",".join(values)) as p:
+            for s in p.shots:
+                if s.id in clips:
+                    for k, v in values.items():
+                        setattr(s, k, v)
 
     def remove_sound(self, track: str):
         with self.edit("Remove sound", "sounds"):
@@ -470,7 +514,7 @@ class Document(QObject):
         if not info.has_video or not self.media or not self.media.has_video:
             self.notice.emit(f"{Path(path).name} has no picture in it." if not info.has_video else "This project has only sound.")
             return
-        new = [Shot(path=path, end=info.duration)]
+        new = [Shot(path=path, end=PHOTO if info.still else info.duration)]
         if info.has_audio:
             new.append(Sound(path=path, end=info.duration, lane="original"))
         with self.edit("Add video", *CLIPS) as p:

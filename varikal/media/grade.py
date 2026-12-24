@@ -13,7 +13,7 @@ import av
 import numpy as np
 from PySide6.QtGui import QImage
 
-from ..core.model import Frame, Grade
+from ..core.model import Frame, Grade, Shot
 
 POINTS = 65
 PRESETS: dict[str, dict] = {
@@ -124,6 +124,23 @@ def vignette(w: int, h: int, amount: float, size: float) -> QImage:
     if amount < 0:
         out[..., :3] = a[..., None]                  # premultiplied white
     return QImage(out.tobytes(), w, h, 4 * w, QImage.Format.Format_ARGB32_Premultiplied).copy()
+
+
+def turn_filters(s: Shot) -> list[str]:
+    """Mirroring comes first, then turning clockwise. The preview does the same."""
+    return ["hflip"] * s.mirror + {90: ["transpose=clock"], 180: ["hflip", "vflip"], 270: ["transpose=cclock"]}.get(s.turn % 360, [])
+
+
+def place_filters(s: Shot, w: int, h: int) -> list[str]:
+    """Zoom and move a picture that already fills the ``w`` by ``h`` frame."""
+    if abs(s.zoom - 1) < 1e-6 and not s.x and not s.y:
+        return []
+    even = lambda v: round(v / 2) * 2           # chroma has half the resolution
+    zw, zh = max(2, even(w * s.zoom)), max(2, even(h * s.zoom))
+    left, top = even(w * (0.5 + s.x) - zw / 2), even(h * (0.5 + s.y) - zh / 2)
+    pl, pt, pr, pb = max(0, left), max(0, top), max(0, w - left - zw), max(0, h - top - zh)
+    return [f"scale={zw}:{zh}:flags=lanczos", f"pad={zw + pl + pr}:{zh + pt + pb}:{pl}:{pt}",
+            f"crop={w}:{h}:{max(0, -left)}:{max(0, -top)}"]
 
 
 def frame_filters(f: Frame, w: int, h: int, canvas: tuple[int, int] | None = None) -> str:

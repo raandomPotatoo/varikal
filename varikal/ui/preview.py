@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import QWidget
 
 from ..core.model import Cue, Word
@@ -16,6 +16,49 @@ SNAP = 8
 HANDLE = 5
 # Share of the frame Instagram covers with its own buttons and text on Reels.
 SAFE = dict(top=0.14, bottom=0.35, side=0.06)
+
+
+PHONE = 9 / 19.5         # the screen of most phones sold today
+
+
+def phone_in(area: QRectF, sideways: bool = False) -> tuple[QRectF, QRectF]:
+    """The largest phone that fits in ``area``: its body and its screen."""
+    a = 1 / PHONE if sideways else PHONE
+    rim = 0.045                                     # of the screen's short side
+    w, h = (a, 1.0) if sideways else (1.0, 1 / a)
+    k = min(area.width() / (w + 2 * rim), area.height() / (h + 2 * rim))
+    screen = QRectF(0, 0, w * k, h * k)
+    screen.moveCenter(area.center())
+    return screen.adjusted(-rim * k, -rim * k, rim * k, rim * k), screen
+
+
+def paint_phone(p: QPainter, body: QRectF, screen: QRectF):
+    short = min(screen.width(), screen.height())
+    p.setPen(QPen(QColor("#5A6478"), 1.5))
+    p.setBrush(QColor("#0B0D12"))
+    p.drawRoundedRect(body, short * 0.15, short * 0.15)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("black"))
+    p.drawRoundedRect(screen, short * 0.11, short * 0.11)
+
+
+def phone_glass(screen: QRectF) -> QPainterPath:
+    path, r = QPainterPath(), min(screen.width(), screen.height()) * 0.11
+    path.addRoundedRect(screen, r, r)
+    return path
+
+
+def paint_camera(p: QPainter, screen: QRectF):
+    """The dark pill at the top of the screen."""
+    short = min(screen.width(), screen.height())
+    long, thick, gap = short * 0.26, short * 0.07, short * 0.035
+    if screen.width() > screen.height():
+        r = QRectF(screen.left() + gap, screen.center().y() - long / 2, thick, long)
+    else:
+        r = QRectF(screen.center().x() - long / 2, screen.top() + gap, long, thick)
+    p.setPen(QPen(QColor("#1B1F29"), 1))
+    p.setBrush(QColor("#05060A"))
+    p.drawRoundedRect(r, thick / 2, thick / 2)
 
 
 class Preview(QWidget):
@@ -32,6 +75,8 @@ class Preview(QWidget):
         self.t = 0.0
         self.playing = False
         self.show_safe = False
+        self.phone = ""                     # "", "upright" or "sideways": show the video on a phone
+        self._turned: tuple | None = None   # the last picture as its clip turns and mirrors it
         self.compare = False                # show the picture as it was filmed
         self._backdrop: tuple | None = None
         self._painter = CaptionPainter()
@@ -64,13 +109,22 @@ class Preview(QWidget):
         self.update()
 
     # --- geometry -----------------------------------------------------------
+    def _area(self) -> QRectF:
+        """Where the video may go: the whole panel, or the phone's screen."""
+        area = QRectF(self.rect()).adjusted(12, 12, -12, -12)
+        return phone_in(area, self.phone == "sideways")[1] if self.phone and self.doc.media else area
+
+    def set_phone(self, kind: str):
+        self.phone = kind
+        self.update()
+
     def frame_rect(self) -> QRectF:
         m = self.doc.media
         if not m or not m.width:
             w, h = 9, 16
         else:
             w, h = self.doc.canvas
-        area = QRectF(self.rect()).adjusted(12, 12, -12, -12)
+        area = self._area()
         k = min(area.width() / w, area.height() / h)
         r = QRectF(0, 0, w * k, h * k)
         r.moveCenter(area.center())
@@ -109,11 +163,17 @@ class Preview(QWidget):
         if not self.doc.media:
             self._empty(p, fr)
             return
-        soft.raised(p, fr.adjusted(-7, -7, 7, 7), 14, 5)
+        if self.phone:
+            body, screen = phone_in(QRectF(self.rect()).adjusted(12, 12, -12, -12), self.phone == "sideways")
+            paint_phone(p, body, screen)
+            p.save()
+            p.setClipPath(phone_glass(screen))
+        else:
+            soft.raised(p, fr.adjusted(-7, -7, 7, 7), 14, 5)
         p.fillRect(fr, QColor("black"))
         if not self.image.isNull():
             if shot := self.doc.shot_shown(self.t):
-                self._picture(p, fr)
+                self._picture(p, fr, shot)
                 if (level := shot.level(self.t)) < 1:
                     p.fillRect(fr, QColor(0, 0, 0, round(255 * (1 - level))))
             else:
@@ -127,7 +187,7 @@ class Preview(QWidget):
                        "and save them as text; add a video to burn them in.")
         w, h = round(fr.width()), round(fr.height())
         p.save()
-        p.setClipRect(fr)
+        p.setClipRect(fr, Qt.ClipOperation.IntersectClip if self.phone else Qt.ClipOperation.ReplaceClip)
         p.translate(fr.topLeft())
         for c in self.shown():
             style = self.doc.style_of(c)
@@ -140,6 +200,9 @@ class Preview(QWidget):
         p.restore()
         if self.show_safe:
             self._safe(p, fr)
+        if self.phone:
+            p.restore()
+            paint_camera(p, screen)
         for axis, at in self._guides:
             p.setPen(QPen(QColor(theme.PLAYHEAD), 1))
             if axis == "x":
@@ -150,13 +213,30 @@ class Preview(QWidget):
         if cue and not self.playing and (self._hover or self._drag or cue.id in self.doc.selection):
             self._controls(p, cue)
 
-    def _picture(self, p: QPainter, fr: QRectF):
-        """The frame in the chosen shape, with its vignette. Matches ``grade.frame_filters``."""
-        f, img = self.doc.project.frame, self.image
+    def _upright(self, shot) -> QImage:
+        """The picture turned and mirrored the way its clip asks for."""
+        if shot is None or not (shot.turn or shot.mirror):
+            return self.image
+        key = (self.image.cacheKey(), shot.turn, shot.mirror)
+        if self._turned is None or self._turned[0] != key:
+            img = self.image.mirrored(True, False) if shot.mirror else self.image
+            self._turned = key, img.transformed(QTransform().rotate(shot.turn))
+            self._backdrop = None
+        return self._turned[1]
+
+    def _picture(self, p: QPainter, fr: QRectF, shot=None, frame=None):
+        """The frame in the chosen shape, with its vignette. Matches the filters in ``media.grade``."""
+        p.save()
+        p.setClipRect(fr, Qt.ClipOperation.IntersectClip)
+        if shot is not None and shot.placed:
+            p.translate(fr.center() + QPointF(shot.x * fr.width(), shot.y * fr.height()))
+            p.scale(shot.zoom, shot.zoom)
+            p.translate(-fr.center())
+        f, img = frame or self.doc.project.frame, self._upright(shot)
         iw, ih = img.width(), img.height()
         cover = max(fr.width() / iw, fr.height() / ih)
         w, h = fr.width() / cover, fr.height() / cover              # what a full crop would show
-        if abs(iw / ih - fr.width() / fr.height()) < 0.02 * iw / ih and f.shape in ("original", ""):
+        if abs(iw / ih - fr.width() / fr.height()) < 0.02 * iw / ih:
             p.drawImage(fr, img)
         elif f.fill == "crop":
             p.drawImage(fr, img, QRectF((iw - w) * f.pan, (ih - h) * f.pan, w, h))
@@ -174,6 +254,7 @@ class Preview(QWidget):
             r = QRectF(0, 0, iw * fit, ih * fit)
             r.moveCenter(fr.center())
             p.drawImage(r, img)
+        p.restore()
         g = self.doc.project.grade
         if g.enabled and g.vignette and not self.compare:
             k = 480 / max(fr.width(), fr.height())
@@ -187,12 +268,27 @@ class Preview(QWidget):
         p = QPainter(out)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         shown, self.image, self._backdrop = self.image, picture, None
-        self._picture(p, QRectF(0, 0, w, h))
+        self._picture(p, QRectF(0, 0, w, h), self.doc.shot_shown(t))
         self.image, self._backdrop = shown, None
         for c in self.doc.project.cues_at(t):
             self._painter.paint(p, c, self.doc.style_of(c), t, w, h)
         p.end()
         return out
+
+    def sketch(self, p: QPainter, fr: QRectF, frame):
+        """The moment now showing, in another shape. Used where a shape is chosen in a dialog."""
+        p.fillRect(fr, QColor("black"))
+        kept, self._backdrop = self._backdrop, None
+        shot = self.doc.shot_shown(self.t)
+        if shot and not self.image.isNull():
+            self._picture(p, fr, shot, frame)
+        self._backdrop = kept
+        p.save()
+        p.setClipRect(fr, Qt.ClipOperation.IntersectClip)
+        p.translate(fr.topLeft())
+        for c in self.shown():
+            self._painter.paint(p, c, self.doc.style_of(c), self.t, round(fr.width()), round(fr.height()))
+        p.restore()
 
     def _controls(self, p: QPainter, cue: Cue):
         r = self._block(cue).adjusted(-8, -4, 8, 4)

@@ -340,7 +340,7 @@ class TimelineView(QWidget):
         h = track.height() - 6
         w = h * sample.width() / sample.height()
         # The row of pictures is laid out from the start of the file, so cutting and trimming do not disturb it.
-        start, long = self.x(shot.offset - shot.begin), max(0.01, self.doc.file_length(shot))
+        start, long = self.x(shot.offset - shot.begin / shot.speed), max(0.01, self.doc.file_length(shot) / shot.speed)
         end = start + long * self.pps
         i = max(0, int((max(HEAD, self.x(shot.offset)) - start) / w))
         while True:
@@ -362,10 +362,10 @@ class TimelineView(QWidget):
         x0, x1 = max(HEAD, int(self.x(begin))), min(self.width(), int(self.x(end)))
         if x1 <= x0:
             return
-        first = self.time(x0) - begin + sound.begin
-        edges = np.clip((first + np.arange(x1 - x0 + 1) / self.pps) * PEAKS_PER_SECOND, 0, len(peaks) - 1).astype(int)
+        first, pps = (self.time(x0) - begin) * sound.speed + sound.begin, self.pps / sound.speed     # in the file's own seconds
+        edges = np.clip((first + np.arange(x1 - x0 + 1) / pps) * PEAKS_PER_SECOND, 0, len(peaks) - 1).astype(int)
         starts, ends = edges[:-1], np.maximum(edges[1:], edges[:-1] + 1)
-        if self.pps < PEAKS_PER_SECOND:
+        if pps < PEAKS_PER_SECOND:
             tops = np.maximum.reduceat(peaks, starts)
             # reduceat runs to the next start, so the last bin would cover the rest of the song
             tops[-1] = peaks[starts[-1]:ends[-1]].max()

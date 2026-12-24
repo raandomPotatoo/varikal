@@ -42,10 +42,12 @@ class Player(QObject):
         self.playing = False
         self.loop: tuple[float, float] | None = None
         self.volume = 1.0
+        self.waiting = False             # more sound is still being prepared
+        self.device: int | None = None   # where sound goes; None is what the system uses
         self._source: np.ndarray | None = None
         self._buffer: np.ndarray | None = None
         self._rate = 1.0                 # tempo of what is in _buffer
-        self._stretch_key = (1.0, 0.0)
+        self._stretch_key = effects.baked(AudioFx())
         self._fx = AudioFx()
         self._chain = effects.build_chain(self._fx)
         self._lock = threading.Lock()
@@ -68,7 +70,7 @@ class Player(QObject):
         self.duration = duration
         with self._lock:
             self._buffer, self._rate = audio, 1.0
-            self._stretch_key = (1.0, 0.0)
+            self._stretch_key = effects.baked(AudioFx())
         self._pos = 0.0
         self.set_fx(fx)
         self.moved.emit(0.0)
@@ -82,7 +84,7 @@ class Player(QObject):
             self._debounce.start()
 
     def _wanted_key(self):
-        return (self._fx.tempo, self._fx.pitch) if self._fx.enabled else (1.0, 0.0)
+        return effects.baked(self._fx)
 
     def _restretch(self):
         if self._worker is not None:      # its result will trigger another look
@@ -110,7 +112,7 @@ class Player(QObject):
         with self._lock:
             self._buffer = buffer
             self._rate = fx.rate
-            self._stretch_key = (fx.tempo, fx.pitch) if fx.enabled else (1.0, 0.0)
+            self._stretch_key = effects.baked(fx)
             self._sample = int(t / self._rate * RATE)
             self._anchor = (time.perf_counter(), t)
         self._pos = t
@@ -118,7 +120,7 @@ class Player(QObject):
     def swap_source(self, audio: np.ndarray | None, duration: float):
         """New sound for the same project, for example after a clip moved. Playback carries on."""
         self._source, self.duration = audio, duration
-        if self._wanted_key() == (1.0, 0.0):
+        if self._wanted_key() == effects.baked(AudioFx()):
             self._swap(audio, self._fx)
         else:
             self._restretch()
@@ -126,7 +128,7 @@ class Player(QObject):
     @property
     def ready(self) -> bool:
         """True when pitch and tempo changes have reached what will be played."""
-        return self._worker is None and self._wanted_key() == self._stretch_key
+        return not self.waiting and self._worker is None and self._wanted_key() == self._stretch_key
 
     def around(self, t: float, n: int = 4096) -> np.ndarray:
         """Mono sound just after ``t`` with the effects on, for drawing while paused."""
@@ -175,12 +177,14 @@ class Player(QObject):
         self.seek(self._pos)
         self.playing = True
         if sd is not None and self._buffer is not None:
-            try:
-                self._stream = sd.OutputStream(samplerate=RATE, channels=2, dtype="float32",
-                                               blocksize=1024, latency="high", callback=self._fill)
-                self._stream.start()
-            except Exception:       # no sound card: keep going on the wall clock
-                self._stream = None
+            for device in dict.fromkeys((self.device, None)):       # headphones may have been unplugged
+                try:
+                    self._stream = sd.OutputStream(samplerate=RATE, channels=2, dtype="float32", device=device,
+                                                   blocksize=1024, latency="high", callback=self._fill)
+                    self._stream.start()
+                    break
+                except Exception:   # no sound card: keep going on the wall clock
+                    self._stream = None
         self._tick.start()
         self.playing_changed.emit(True)
 

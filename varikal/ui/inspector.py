@@ -25,6 +25,8 @@ from .widgets import ColorRow, Form, Segmented, SliderRow, SoftButton, button, l
 
 WEIGHTS = {"Light": 300, "Regular": 400, "Medium": 500, "Semibold": 600, "Bold": 700, "Extra bold": 800, "Black": 900}
 
+TIDY = {"enabled": True, "denoise": 0.6, "rumble": 0.5, "deess": 0.4}      # what one press of Clean up sets
+
 
 class FontBox(QComboBox):
     """Shows each font on the video while the list is browsed; Esc puts the old one back."""
@@ -146,7 +148,7 @@ class Inspector(QWidget):
                  "Shape": self.shape, "Effects": self._audio(), "Sync": self.clips}
         tips = {"Look": "Font, colours, outline and place", "Motion": "What happens as each word is sung",
                 "Timing": "Exact start and end of each word", "Colour": "Brightness, colour curves and vignette",
-                "Shape": "Upright, square or wide", "Effects": "Pitch, speed, reverb, tone and compression",
+                "Shape": "Upright, square or wide", "Effects": "Noise, voice, pitch, speed, reverb, tone and compression",
                 "Sync": "Line up sound and picture, and add sounds"}
         self.group = Segmented({g: g for g in GROUPS}, {
             "Captions": "How the words look, move and are timed", "Picture": "Colour and shape of the video",
@@ -170,7 +172,7 @@ class Inspector(QWidget):
         self.group.set("Captions")
         for s in (doc.style_changed, doc.project_changed, doc.selection_changed):
             s.connect(self._show_style)
-        for s in (doc.fx_changed, doc.project_changed):
+        for s in (doc.fx_changed, doc.track_fx_changed, doc.fx_target_changed, doc.clips_changed, doc.project_changed):
             s.connect(self._show_fx)
         for s in (doc.selection_changed, doc.cues_changed, doc.project_changed):
             s.connect(self._show_timing)
@@ -395,6 +397,11 @@ class Inspector(QWidget):
         f = Form()
         self.scope_ = SoundScope(self.player)
         f.add(self.scope_)
+        self.fx_target = QComboBox()
+        self.fx_target.setAccessibleName("Sound to change")
+        self.fx_target.setToolTip("Change everything you hear, or only one sound, such as your recorded voice")
+        self.fx_target.activated.connect(lambda _: self.doc.aim_fx(self.fx_target.currentData()))
+        f.add(labelled("Change", self.fx_target))
         self.fx_on = QCheckBox("Use these changes")
         self.fx_on.setToolTip("Turn off to hear the original")
         self.fx_on.toggled.connect(lambda v: self.doc.set_fx({"enabled": v}, "Compare audio"))
@@ -413,7 +420,30 @@ class Inspector(QWidget):
             self._fx[key] = row
             f.add(row)
 
+        hue = "blue"
+        f.heading("Clean up")
+        self.tidy = button("Clean up this sound", lambda: self.doc.set_fx(TIDY, "Clean up sound"),
+                           tip="Less noise and rumble and softer s sounds, as a start. Then adjust below.")
+        f.add(self.tidy)
+        knob("denoise", "Noise", 0, 100, 1, " %", 100, tip="Takes away steady noise such as hiss, a fan or an air conditioner.\n"
+             "High settings can make a voice sound thin or watery.")
+        knob("rumble", "Rumble", 0, 100, 1, " %", 100, tip="Takes away deep noise such as wind, traffic and bumps on the microphone.\n"
+             "Above half it also thins low voices and bass.")
+        self.hum = Segmented({"0": "Off", "50": "50 Hz", "60": "60 Hz"}, {
+            "0": "Leave the sound as it is", "50": "Electric hum in India, Europe and most of Asia",
+            "60": "Electric hum in North America"})
+        self.hum.setToolTip("Takes away the steady buzz of mains electricity")
+        self.hum.changed.connect(lambda v: self.doc.set_fx({"hum": int(v)}))
+        f.add(labelled("Hum", self.hum))
+        knob("deess", "Soften s", 0, 100, 1, " %", 100, tip="Turns down sharp s and sh sounds")
+        knob("gate", "Gate", 0, 100, 1, " %", 100, tip="Silence between phrases. Set too high, it cuts off soft words.")
         hue = "violet"
+        f.heading("Character")
+        knob("character", "Voice size", -6, 6, 0.5, " st", tip="Left sounds bigger and deeper, right smaller and brighter. The notes stay the same.")
+        knob("warmth", "Warmth", -12, 12, 0.5, " dB", tip="Body of the voice, around 250 Hz. Lower it if the voice sounds muddy.")
+        knob("air", "Air", -12, 12, 0.5, " dB", tip="Breath and shine, above 12 kHz")
+        knob("drive", "Grit", 0, 100, 1, " %", 100, tip="Adds a rough edge, like singing into an old amplifier")
+        knob("double", "Doubling", 0, 100, 1, " %", 100, tip="A second voice close beside, for a fuller sound")
         f.heading("Pitch and speed")
         knob("pitch", "Pitch", -12, 12, 0.5, " st", tip="In semitones; 12 is one octave")
         knob("tempo", "Speed", 50, 200, 1, " %", 100, "The video and captions follow the sound")
@@ -433,7 +463,7 @@ class Inspector(QWidget):
         knob("bass", "Bass", -15, 15, 0.5, " dB", tip="Drums and low notes, around 120 Hz and below")
         knob("presence", "Voice", -15, 15, 0.5, " dB", tip="Clarity of the words, around 3 kHz")
         knob("treble", "Treble", -15, 15, 0.5, " dB", tip="Sparkle and breath, above 8 kHz")
-        knob("highpass", "Cut rumble", 20, 400, 5, " Hz", tip="Removes everything below this, such as wind and handling noise")
+        knob("highpass", "Low cut", 20, 400, 5, " Hz", tip="Gently turns down everything below this. For wind and bumps, use Rumble under Clean up.")
         hue = "pink"
         f.heading("Compression")
         self.comp = QCheckBox("Even out loud and quiet parts")
@@ -461,7 +491,16 @@ class Inspector(QWidget):
             self.doc.set_fx(asdict(AudioFx(**effects.PRESETS[name])), f"Apply {name}")
 
     def _show_fx(self):
-        fx = self.doc.project.fx
+        fx, aim = self.doc.current_fx(), self.doc.fx_target
+        lanes = {k: v[0] for k, v in self.doc.project.tracks().items() if k != "video"}
+        with QSignalBlocker(self.fx_target):
+            self.fx_target.clear()
+            self.fx_target.addItem("Everything together", "")
+            for track, one in lanes.items():
+                self.fx_target.addItem(one.name if one.extra else "Original sound", track)
+            self.fx_target.setCurrentIndex(max(0, self.fx_target.findData(aim)))
+        self._fx["tempo"].setVisible(not aim)       # speed belongs to the whole video or to a clip
+        self.hum.set(str(fx.hum))
         for key, row in self._fx.items():
             row.set(getattr(fx, key))
         for w, v in ((self.fx_on, fx.enabled), (self.comp, fx.comp_on), (self.limiter, fx.limiter)):

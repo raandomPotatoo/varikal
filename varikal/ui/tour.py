@@ -48,11 +48,13 @@ def chapters(w) -> dict[str, tuple[str, list]]:
             ("Right-click the picture", "That opens the picture menu: colour, shape and saving a still.", lambda: w.preview, None),
             ("Adjust the picture", "Start from a look or use the sliders. Turn off Use these changes to compare.", lambda: w.inspector, page("Colour")),
             ("Bend the curve", "Click the line to add a point. Up is brighter. Red, Green and Blue work the same way.",
-             lambda: w.inspector.colour.curve, lambda: w.inspector.colour.ensureWidgetVisible(w.inspector.colour.curve, 0, 60))]),
+             lambda: w.inspector.colour.curve, lambda: w.inspector.colour.ensureWidgetVisible(w.inspector.colour.curve, 0, 60)),
+            ("See it on a phone", "Shows the video on a phone, upright and then sideways, in the shape you chose.", lambda: w.phone_button, None)]),
         "Record and shape your voice": ("Microphone, meters and effects", [
             ("Record", "Sing over the video. Your take becomes its own sound in the timeline.", tool("record"), None),
+            ("Sing karaoke", "The music plays in your headphones while the microphone records only you.", tool("karaoke"), None),
             ("Watch the sound", "Waveform, spectrum and a histogram of the whole song's loudness.", lambda: w.inspector.scope_, page("Effects")),
-            ("Effects", "Pitch, speed, reverb, tone and compression. The timeline and captions follow along.", lambda: w.inspector, page("Effects"))]),
+            ("Effects", "Remove noise and rumble, change the voice, pitch, speed, reverb and tone. The timeline and captions follow along.", lambda: w.inspector, page("Effects"))]),
         "YouTube": ("Normal videos and Shorts", [
             ("Prepare the video", "Checks length and shape, sets the loudness and writes a title and description to start from.",
              lambda: w.youtube_button, None)]),

@@ -20,13 +20,9 @@ def _model():
     return get_model("htdemucs").eval()
 
 
-def vocals(media: str, use_gpu: bool = True, progress=lambda f, m: None) -> np.ndarray:
-    """16 kHz mono vocals, cached next to the other files for this video."""
-    out = cache_dir_for(media) / "vocals_16000.wav"
-    if out.exists():
-        return sf.read(out, dtype="float32")[0]
+def _lift(media: str, use_gpu: bool, progress):
+    """The singing and the whole song, both as (channels, samples) tensors, and their sample rate."""
     import torch
-    import torchaudio.functional as AF
     from demucs.apply import apply_model
 
     progress(0.0, "Loading the vocal separator. The first time, this downloads it")
@@ -47,8 +43,27 @@ def vocals(media: str, use_gpu: bool = True, progress=lambda f, m: None) -> np.n
     with torch.inference_mode():
         stems = apply_model(model, ((mix - mean) / std)[None], device=torch_device(use_gpu),
                             shifts=1, split=True, overlap=0.25, callback=step)[0]
-    voice = stems[model.sources.index("vocals")] * std + mean
-    mono = AF.resample(voice.mean(0).cpu(), model.samplerate, audio.SPEECH_RATE).numpy().astype(np.float32)
+    return (stems[model.sources.index("vocals")] * std + mean).cpu(), mix, model.samplerate
+
+
+def backing(media: str, out: str, use_gpu: bool = True, progress=lambda f, m: None) -> str:
+    """Write the song without its singer, for karaoke."""
+    voice, mix, rate = _lift(media, use_gpu, progress)
+    tmp = f"{out}.part.wav"
+    sf.write(tmp, (mix - voice).numpy().T, rate, subtype="PCM_24")
+    os.replace(tmp, out)
+    return out
+
+
+def vocals(media: str, use_gpu: bool = True, progress=lambda f, m: None) -> np.ndarray:
+    """16 kHz mono vocals, cached next to the other files for this video."""
+    out = cache_dir_for(media) / "vocals_16000.wav"
+    if out.exists():
+        return sf.read(out, dtype="float32")[0]
+    import torchaudio.functional as AF
+
+    voice, _, rate = _lift(media, use_gpu, progress)
+    mono = AF.resample(voice.mean(0), rate, audio.SPEECH_RATE).numpy().astype(np.float32)
     tmp = out.with_suffix(".part.wav")
     sf.write(tmp, mono, audio.SPEECH_RATE, subtype="FLOAT")
     os.replace(tmp, out)

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..core import edit
 from ..core.model import Sound
+from ..media.probe import IMAGE_TYPES
 from . import soft
 from .document import CLIPS, Document
 from .widgets import Form, NoScrollSpin, SliderRow, button, dress_mark, label, tool
@@ -126,6 +127,7 @@ class ClipCard(QWidget):
 
 class ClipsPage(Form):
     record = Signal()
+    karaoke = Signal()
 
     def __init__(self, doc: Document):
         super().__init__()
@@ -136,6 +138,9 @@ class ClipsPage(Form):
         col.setContentsMargins(0, 0, 0, 6)
         self.piece_name = label("", "", True)
         col.addWidget(self.piece_name)
+        self.speed = SliderRow("Speed", 25, 400, 5, " %", 1.0, 100, "Slower or faster, with the same pitch. Captions keep up and the rest makes room.")
+        self.speed.changed.connect(lambda v: doc.set_speed(doc.clip, v))
+        col.addWidget(self.speed)
         self.fades = {}
         for key, text, tip in (("fade_in", "Fade in", "Seconds for the clip to come up from black and silence"),
                                ("fade_out", "Fade out", "Seconds for the clip to go down to black and silence")):
@@ -159,7 +164,9 @@ class ClipsPage(Form):
         self.heading("Add a sound")
         self.mic = button("Record a microphone…", self.record.emit, tip="Sing or speak over the video and record it")
         self.file = button("Add a sound file…", self.choose, tip="A studio version, music or a voice-over from a file")
+        self.stage = button("Sing karaoke…", self.karaoke.emit, tip="Hear the music in your headphones and record your voice")
         self.add(self.mic)
+        self.add(self.stage)
         self.add(self.file)
         self.finish()
         doc.clips_changed.connect(self._refresh)
@@ -184,7 +191,7 @@ class ClipsPage(Form):
             card.match.connect(self._match)
             self.cards[key] = card
             self.list.addWidget(card)
-        for w in (self.mic, self.file):
+        for w in (self.mic, self.stage, self.file):
             w.setEnabled(self.doc.media is not None)
         self._refresh()
 
@@ -204,7 +211,11 @@ class ClipsPage(Form):
         if x is None:
             return
         name = Path(self.doc.project.file_of(x)).name
-        self.piece_name.setText(f"<b>Chosen clip</b><br>{x.long:.2f} s, from {x.begin:.2f} to {x.end:.2f} s of {escape(name)}")
+        still = Path(name).suffix.lower() in IMAGE_TYPES
+        part = f"{x.long:.2f} s of" if still else f"{x.long:.2f} s, from {x.begin:.2f} to {x.end:.2f} s of"
+        self.piece_name.setText(f"<b>Chosen clip</b><br>{part} {escape(name)}")
+        self.speed.setVisible(not still)
+        self.speed.set(x.speed)
         for key, row in self.fades.items():
             row.set(getattr(x, key))
 

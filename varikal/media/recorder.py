@@ -23,6 +23,15 @@ class RecordError(RuntimeError):
 
 def microphones() -> list[tuple[int, str]]:
     """(device number, name) of each input, the system's default first."""
+    return _devices("input")
+
+
+def headphones() -> list[tuple[int, str]]:
+    """(device number, name) of everything that can play sound, the system's default first."""
+    return _devices("output")
+
+
+def _devices(way: str) -> list[tuple[int, str]]:
     if sd is None:
         return []
     try:
@@ -33,12 +42,12 @@ def microphones() -> list[tuple[int, str]]:
     if not apis:
         return []
     api = sd.default.hostapi if 0 <= sd.default.hostapi < len(apis) else 0
-    first = apis[api]["default_input_device"]
-    full = [d["name"] for d in devices if d["max_input_channels"] > 0]
+    first = apis[api][f"default_{way}_device"]
+    full = [d["name"] for d in devices if d[f"max_{way}_channels"] > 0]
     out = []
     for i in apis[api]["devices"]:
         d = devices[i]
-        if d["max_input_channels"] > 0:
+        if d[f"max_{way}_channels"] > 0:
             # Windows cuts names to 31 letters in one list but not in the others.
             name = max((n for n in full if n.startswith(d["name"])), key=len, default=d["name"])
             out.append((i, name.replace("\n", " ").replace("\r", "")))

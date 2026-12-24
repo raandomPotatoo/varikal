@@ -157,12 +157,18 @@ def train(job: dict) -> dict:
     return {**entry, "notes": notes}
 
 
+def karaoke(job: dict) -> dict:
+    from ..ml.separate import backing
+    step = stages(("voice", 1))
+    return {"path": backing(job["video"], job["out"], job["gpu"], step["voice"])}
+
+
 def hardware(job: dict) -> dict:
     from ..ml.device import describe
     return describe()
 
 
-JOBS = {"transcribe": transcribe, "align": align_lyrics, "train": train, "hardware": hardware}
+JOBS = {"transcribe": transcribe, "align": align_lyrics, "train": train, "karaoke": karaoke, "hardware": hardware}
 
 
 def main() -> int:

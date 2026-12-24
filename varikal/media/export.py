@@ -164,7 +164,7 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
         raise ExportError("Choose another name. Saving over the original video would destroy it.")
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    (w, h), rate = project.frame.size(info.width, info.height), project.fx.rate
+    (w, h), rate = project.canvas(info), project.fx.rate
     lo, hi = project.saved_range(info)
     start = min(hi, max(lo, opts.start if opts.start is not None else lo))
     end = min(hi, max(start, opts.end if opts.end is not None else hi))
@@ -172,7 +172,7 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
         raise ExportError("There is no picture in the part you chose to save.")
     # An uncut video keeps its own frame times. Several shots are put on one even clock and joined.
     one = project.shots[0] if len(project.shots) == 1 else None
-    if one and (one.fade_in or one.fade_out or one.path):
+    if one and (one.fade_in or one.fade_out or one.path or one.placed or one.speed != 1):
         one = None
     into = start - one.offset + one.begin if one else 0.0       # how far into the video the saved part begins
     cut = one is None or into > 5e-4 or info.duration - (into + end - start) > 5e-4
@@ -320,10 +320,15 @@ def _joined(p: Project, info: MediaInfo, start: float, end: float, canvas: tuple
             black(frame(a) - done)
         src = info_of(p.file_of(s))
         k = inputs.count("-i")
-        inputs += ["-ss", f"{s.begin + a - s.offset:.6f}", "-t", f"{b - a + 0.5:.6f}", "-i", p.file_of(s)]
-        steps = [f"setpts=PTS-STARTPTS,fps={fps:.6f}:start_time=0", "tpad=stop=-1:stop_mode=clone", f"trim=end_frame={n}"]
-        if shape := grade.frame_filters(p.frame, src.width, src.height, canvas):
+        if src.still:
+            inputs += ["-i", p.file_of(s)]
+        else:
+            inputs += ["-ss", f"{s.source(a):.6f}", "-t", f"{(b - a) * s.speed + 0.5:.6f}", "-i", p.file_of(s)]
+        steps = [f"setpts=(PTS-STARTPTS)/{s.speed:.6f},fps={fps:.6f}:start_time=0", "tpad=stop=-1:stop_mode=clone", f"trim=end_frame={n}"]
+        steps += grade.turn_filters(s)
+        if shape := grade.frame_filters(p.frame, *s.turned(src.width, src.height), canvas):
             steps.append(shape)
+        steps += grade.place_filters(s, w, h)
         if (src.matrix, src.full_range, _plain(src.pix_fmt)) != (info.matrix, info.full_range, fmt):
             theirs = f"in_color_matrix={src.matrix}:in_range={'pc' if src.full_range else 'tv'}"
             steps.append(f"scale={theirs}:out_{ours[0]}:out_{ours[1]}:flags=accurate_rnd,format={fmt}")

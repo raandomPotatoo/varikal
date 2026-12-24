@@ -112,7 +112,12 @@ class CueDelegate(QStyledItemDelegate):
     def createEditor(self, parent, option, index):
         e = QLineEdit(parent)
         e.setAccessibleName("Caption words")
+        e.setProperty("cue", self.panel.doc.project.cues[index.row()].id)
         return e
+
+    def setModelData(self, editor, model, index):
+        # The list can change while the box is open, for example by Undo, so the row is not to be trusted.
+        self.panel.doc.set_text(editor.property("cue"), editor.text().replace("/", "\n"))
 
     def updateEditorGeometry(self, editor, option, index):
         editor.setGeometry(option.rect.adjusted(12, 24, -12, 0).intersected(option.rect))

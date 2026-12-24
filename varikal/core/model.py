@@ -208,6 +208,18 @@ class AudioFx:
     echo_time: float = 0.3
     echo_feedback: float = 0.3
     limiter: bool = True
+    # Cleaning up
+    denoise: float = 0.0      # 0..1, steady noise such as hiss and fans
+    rumble: float = 0.0       # 0..1, deep noise such as wind, traffic and handling
+    hum: int = 0              # mains hum: 0 is off, else 50 or 60 Hz
+    deess: float = 0.0        # 0..1, sharp s and sh
+    gate: float = 0.0         # 0..1, silence between phrases
+    # Character of the voice
+    character: float = 0.0    # semitones the voice's body moves without changing the notes
+    warmth: float = 0.0       # dB at 250 Hz
+    air: float = 0.0          # dB above 12 kHz
+    drive: float = 0.0        # 0..1, saturation
+    double: float = 0.0       # 0..1, a second voice close beside
 
     @classmethod
     def from_dict(cls, d: dict) -> "AudioFx":
@@ -223,6 +235,8 @@ class AudioFx:
         return not any([
             self.pitch, abs(self.tempo - 1) > 1e-6, self.gain, self.highpass > 20, self.bass,
             self.presence, self.treble, self.comp_on, self.reverb, self.echo,
+            self.denoise, self.rumble, self.hum, self.deess, self.gate, self.character, self.warmth, self.air,
+            self.drive, self.double,
         ])
 
 
@@ -240,12 +254,17 @@ class Piece:
     end: float = 0.0             # 0 means up to the end of the file, until ``settle`` fills it in
     fade_in: float = 0.0
     fade_out: float = 0.0
+    speed: float = 1.0           # 2 plays twice as fast; the pitch stays
     link: str = ""               # pieces with the same link are cut and moved together
     id: str = field(default_factory=new_id)
 
     @property
     def long(self) -> float:
-        return max(0.0, self.end - self.begin)
+        return max(0.0, self.end - self.begin) / self.speed
+
+    def source(self, t: float) -> float:
+        """Seconds into the file at ``t`` on the project's clock."""
+        return self.begin + (t - self.offset) * self.speed
 
     @property
     def stop(self) -> float:
@@ -266,6 +285,20 @@ class Piece:
 class Shot(Piece):
     """A piece of picture. Shots never overlap; between them the video is black."""
 
+    turn: int = 0                # degrees clockwise: 0, 90, 180 or 270
+    mirror: bool = False
+    zoom: float = 1.0
+    x: float = 0.0               # moved right by this share of the finished width
+    y: float = 0.0               # moved down by this share of the finished height
+
+    @property
+    def placed(self) -> bool:
+        """Turned, mirrored, zoomed or moved."""
+        return bool(self.turn or self.mirror or self.x or self.y or abs(self.zoom - 1) > 1e-6)
+
+    def turned(self, w: int, h: int) -> tuple[int, int]:
+        return (h, w) if self.turn % 180 else (w, h)
+
     track = "video"
 
 
@@ -276,6 +309,7 @@ class Sound(Piece):
     gain: float = 0.0            # dB
     muted: bool = False
     name: str = "Original"
+    backing: bool = False        # music to sing to; lyrics are never listened for in it
     lane: str = ""               # pieces cut from one sound stay in its lane
 
     @property
@@ -354,7 +388,8 @@ class Project:
     lyrics: str = ""  # what the user pasted, untouched
     cues: list[Cue] = field(default_factory=list)
     style: Style = field(default_factory=Style)
-    fx: AudioFx = field(default_factory=AudioFx)
+    fx: AudioFx = field(default_factory=AudioFx)                  # on everything together
+    track_fx: dict[str, AudioFx] = field(default_factory=dict)    # on one sound, by its track
     grade: Grade = field(default_factory=Grade)
     frame: Frame = field(default_factory=Frame)
     shots: list[Shot] = field(default_factory=lambda: [Shot(id="video", link="first")])
@@ -399,7 +434,8 @@ class Project:
 
     def sung(self) -> Sound | None:
         """The sound the lyrics belong to: the first one that can be heard."""
-        return next(iter(self.heard()), None) or next(iter(self.sounds), None)
+        voices = [s for s in self.sounds if not s.backing] or self.sounds
+        return next((s for s in voices if not s.muted), None) or next(iter(voices), None)
 
     def sung_track(self) -> str:
         s = self.sung()
@@ -408,6 +444,11 @@ class Project:
     def zero(self, track: str) -> float:
         """Where a track begins on the project's clock."""
         return min((x.offset for x in self.tracks().get(track, [])), default=0.0)
+
+    def canvas(self, info, frame: "Frame | None" = None) -> tuple[int, int]:
+        """Size of the finished video. Turning the first clip on its side turns the whole video."""
+        size = self.shots[0].turned(info.width, info.height) if self.shots else (info.width, info.height)
+        return (frame or self.frame).size(*size)
 
     def length(self, info) -> float:
         """How long the timeline is: to the end of the picture, or of the sound when there is none."""
@@ -428,7 +469,8 @@ class Project:
         if len(on) != 1 or len(self.shots) != 1:
             return False
         a, v = on[0], self.shots[0]
-        return not (a.path or a.gain or a.fade_in or a.fade_out) and all(
+        fx = self.track_fx.get(a.track)
+        return not (a.path or a.gain or a.fade_in or a.fade_out or a.speed != v.speed or fx and not fx.is_neutral()) and all(
             abs(x - y) < 5e-4 for x, y in ((a.offset - a.begin, v.offset - v.begin), (a.begin, v.begin), (a.end, v.end)))
 
     # --- storage ---------------------------------------------------------
@@ -498,6 +540,7 @@ class Project:
             cues=[Cue.from_dict(c) for c in d.get("cues", [])],
             style=Style.from_dict(d.get("style", {})),
             fx=AudioFx.from_dict(d.get("fx", {})),
+            track_fx={k: AudioFx.from_dict(v) for k, v in d.get("track_fx", {}).items()},
             path=str(path),
         )
 

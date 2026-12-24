@@ -63,6 +63,10 @@ class FrameReader:
 
     def frame_at(self, t: float, abandon=lambda: False) -> av.VideoFrame | None:
         """The frame on screen at ``t``. Stops early once ``abandon()`` is true."""
+        if self.info.still:
+            if self._current is None:
+                self._current = next(self._c.decode(self._s), None)
+            return self._current
         half = 0.25 / max(1.0, self.info.fps)
         t += half
         behind = self._current is not None and t < self._time(self._current)

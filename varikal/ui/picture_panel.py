@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from PySide6.QtCore import QElapsedTimer, QSignalBlocker, Signal
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QCheckBox, QComboBox, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QWidget
 
 from ..core.model import Grade
 from ..media.grade import PRESETS
@@ -113,6 +113,8 @@ class ColourPage(Form):
 
 
 class ShapePage(Form):
+    phone_chosen = Signal(str)
+
     def __init__(self, doc: Document):
         super().__init__()
         self.doc = doc
@@ -135,17 +137,78 @@ class ShapePage(Form):
         self.pan = SliderRow("Keep part", 0, 100, 1, " %", 0.5, 100, "Which part of the picture to keep when its edges are cut off")
         self.pan.changed.connect(lambda v: doc.set_frame(pan=v))
         self.add(self.pan)
+        self.heading("See it on a phone")
+        self.phone = Segmented({"off": "Off", "upright": "Upright", "sideways": "Sideways"}, {
+            "off": "Show only the video", "upright": "Show the video on a phone held upright",
+            "sideways": "Show the video on a phone turned on its side"})
+        self.phone.set("off")
+        self.phone.changed.connect(lambda v: self.phone_chosen.emit("" if v == "off" else v))
+        self.add(self.phone)
+        self.heading("Turn and place")
+        self.which = label("", "muted", True)
+        self.add(self.which)
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        self.left = button("Left", lambda: self._turn(-90), tip="A quarter turn to the left")
+        self.right = button("Right", lambda: self._turn(90), tip="A quarter turn to the right")
+        for b in (self.left, self.right):
+            line.addWidget(b, 1)
+        self.add(labelled("Turn", row))
+        self.flip = QCheckBox("Mirror")
+        self.flip.setToolTip("Swap left and right, as in a selfie")
+        self.flip.clicked.connect(lambda _: self._mirror())
+        self.add(self.flip)
+        self.places = {}
+        for key, text, lo, hi, default, tip in (
+                ("zoom", "Zoom", 10, 400, 1.0, "Above 100 % goes closer, below leaves black around the picture"),
+                ("x", "Across", -100, 100, 0.0, "Move the picture left or right"),
+                ("y", "Up or down", -100, 100, 0.0, "Move the picture. Right is down, left is up")):
+            one = self.places[key] = SliderRow(text, lo, hi, 1, " %", default, 100, tip)
+            one.changed.connect(lambda v, k=key: doc.place_picture(self._shots(), **{k: v}))
+            self.add(one)
+        self.back = button("Put the picture back", lambda: doc.place_picture(
+            self._shots(), turn=0, mirror=False, zoom=1.0, x=0.0, y=0.0), tip="As it was filmed: not turned, mirrored, zoomed or moved")
+        self.add(self.back)
         self.finish()
-        for s in (doc.frame_changed, doc.project_changed):
+        for s in (doc.frame_changed, doc.project_changed, doc.clips_changed, doc.clip_selected):
             s.connect(self._show)
         self._show()
 
-    def _show(self):
+    def _shots(self) -> list[str]:
+        """The chosen clip, or every clip when none is chosen."""
+        shots = self.doc.project.shots
+        one = [s.id for s in shots if s.id == self.doc.clip]
+        return one or [s.id for s in shots]
+
+    def _turn(self, by: int):
+        ids = self._shots()
+        first = next(s for s in self.doc.project.shots if s.id == ids[0])
+        self.doc.place_picture(ids, turn=(first.turn + by) % 360)
+
+    def _mirror(self):
+        ids = self._shots()
+        self.doc.place_picture(ids, mirror=not next(s for s in self.doc.project.shots if s.id == ids[0]).mirror)
+
+    def _show(self, *_):
+        ids = self._shots()
+        shot = next((s for s in self.doc.project.shots if ids and s.id == ids[0]), None)
+        for w in (self.left, self.right, self.flip, self.back, *self.places.values()):
+            w.setEnabled(shot is not None)
+        self.which.setText("Changes the clip chosen in the timeline." if len(ids) == 1 and len(self.doc.project.shots) > 1 else
+                           "Changes every clip. Click one in the timeline to change only that one."
+                           if len(ids) > 1 else "Changes the video.")
+        if shot:
+            self.flip.setChecked(shot.mirror)
+            for key, row in self.places.items():
+                row.set(getattr(shot, key))
+            self.back.setEnabled(any(s.placed for s in self.doc.project.shots if s.id in ids))
         f, m = self.doc.project.frame, self.doc.media
         self.shape.set(f.shape)
         self.fill.set(f.fill)
         self.pan.set(f.pan)
-        changed = bool(m and m.has_video and f.size(m.width, m.height) != (m.width, m.height))
+        filmed = shot.turned(m.width, m.height) if m and shot else (0, 0)
+        changed = bool(m and m.has_video and f.size(*filmed) != filmed)
         self.fill.setEnabled(changed)
         self.pan.setEnabled(changed and f.fill == "crop")
         w, h = self.doc.canvas

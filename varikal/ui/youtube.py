@@ -9,8 +9,8 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import QRectF, QSettings, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget
 
 from ..core.lyricfile import dump_srt
@@ -19,6 +19,7 @@ from ..media.export import ExportOptions, ExportThread
 from ..media.loudness import YOUTUBE
 from .chrome import SoftDialog
 from .dialogs import reveal
+from .preview import paint_camera, paint_phone, phone_glass, phone_in
 from .widgets import NoScrollSpin, Segmented, SoftProgress, button, label, labelled
 
 SHORT_LIMIT = 180.0          # seconds, for upright or square videos
@@ -60,15 +61,43 @@ def draft(kind: str, name: str, language: str, cues: list[Cue]) -> tuple[str, st
     return title, text[:TEXT_LIMIT], ", ".join(tags)[:TAG_LIMIT]
 
 
+class Sketch(QWidget):
+    """The moment in the preview, in the shape chosen here, on a phone."""
+
+    def __init__(self, dialog, preview):
+        super().__init__()
+        self.dialog, self.preview = dialog, preview
+        self.setFixedSize(230, 180)
+        self.setToolTip("How the video will look on a phone, at the moment shown in the preview")
+        self.setAccessibleName("Preview of the chosen shape")
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        frame = self.dialog.frame()
+        w, h = self.dialog.doc.project.canvas(self.dialog.doc.media, frame)
+        body, screen = phone_in(QRectF(self.rect()).adjusted(3, 3, -3, -3), w > h)
+        paint_phone(p, body, screen)
+        k = min(screen.width() / w, screen.height() / h)
+        fr = QRectF(0, 0, w * k, h * k)
+        fr.moveCenter(screen.center())
+        p.save()
+        p.setClipPath(phone_glass(screen))
+        self.preview.sketch(p, fr, frame)
+        p.restore()
+        paint_camera(p, screen)
+
+
 class YouTubeDialog(SoftDialog):
     def __init__(self, doc, player, parent=None):
         super().__init__("Get ready for YouTube", parent)
         self.doc, self.player, self.thread_, self.saved_to = doc, player, None, ""
-        self.setMinimumSize(620, 620)
+        self.setMinimumSize(620, 700)
         col = self.body
         self.kind = Segmented(KINDS, {"long": "A wide video, or any video over 3 minutes",
                                       "short": "Upright or square, up to 3 minutes, shown in the Shorts feed"})
         w, h = doc.canvas
+        self.sketch = Sketch(self, parent.preview) if getattr(parent, "preview", None) and doc.media.has_video else None
         self.kind.set("short" if w <= h and doc.length <= SHORT_LIMIT else "long")
         self.kind.changed.connect(self._kind_changed)
         col.addWidget(self.kind)
@@ -144,9 +173,15 @@ class YouTubeDialog(SoftDialog):
         self.loud.setToolTip(f"Brings the sound to {YOUTUBE:.0f} LUFS. YouTube turns louder videos down, and quiet ones stay quiet.")
         self.srt = QCheckBox("Also save a subtitle file")
         self.srt.setToolTip("Upload it under Subtitles so viewers can search the words and translate them")
+        row, left = QHBoxLayout(), QVBoxLayout()
         for b in (self.sharp, self.loud, self.srt):
             b.toggled.connect(lambda _: self._check())
-            col.addWidget(b)
+            left.addWidget(b)
+        left.addStretch(1)
+        row.addLayout(left, 1)
+        if self.sketch:
+            row.addWidget(self.sketch)
+        col.addLayout(row)
         col.addStretch(1)
         return w
 
@@ -211,8 +246,10 @@ class YouTubeDialog(SoftDialog):
 
     def _check(self):
         from . import theme
-        size = self.frame().size(self.doc.media.width, self.doc.media.height)
-        self.fill.setEnabled(size != (self.doc.media.width, self.doc.media.height))
+        size = self.doc.project.canvas(self.doc.media, self.frame())
+        self.fill.setEnabled(size != self.doc.project.canvas(self.doc.media, Frame("original")))
+        if self.sketch:
+            self.sketch.update()
         lines = [f"<p style='margin:3px 0'><span style='color:{theme.GOOD if ok else theme.CHECK}'>{'●' if ok else '▲'}</span>&nbsp; {text}</p>"
                  for ok, text in checks(self.kind.value(), size, self.seconds())]
         self.notes.setText("".join(lines))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -18,19 +18,20 @@ from ..core.model import SHAPES, Cue, Grade, Project
 from ..core.paths import projects_dir
 from ..core.segment import merge_cues, split_cue
 from ..jobs.runner import Job
-from ..media import audio
+from ..media import audio, effects
 from ..media.grade import PRESETS as LOOKS
 from ..media.grade import Grader
-from ..media.mix import mix, sung_file
+from ..media.mix import is_ready, key_of, mix, sung_file
 from ..media.pieces import info_of
 from ..media.player import Player
-from ..media.probe import AUDIO_TYPES, VIDEO_TYPES, MediaError, MediaInfo, probe
+from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, VIDEO_TYPES, MediaError, MediaInfo, probe
 from ..media.video import FrameReader, PreviewReader, ThumbnailMaker, to_qimage
 from . import theme
 from .chrome import FramelessMixin, SoftDialog, ask
 from .dialogs import ExportDialog, TrainDialog
 from .document import Document
-from .inspector import Inspector
+from .inspector import TIDY, Inspector
+from .karaoke import KaraokeDialog
 from .lyrics_panel import LyricsPanel
 from .preview import Preview
 from .record_dialog import RecordDialog
@@ -38,7 +39,7 @@ from .setup_dialog import SetupDialog, speech_ready
 from .tapsync import TapSync
 from .timeline import Timeline
 from .tour import HelpDialog, Tour
-from .widgets import Card, RingButton, SoftProgress, SoftSlider, ToolStrip, button, dress_mark, label, tool
+from .widgets import Card, RingButton, SoftProgress, SoftSlider, TimeLabel, ToolStrip, button, dress_mark, label, tool
 from .youtube import YouTubeDialog
 
 MEDIA_FILTER = "Video or sound (" + " ".join("*" + e for e in VIDEO_TYPES + AUDIO_TYPES) + ")"
@@ -58,6 +59,21 @@ class _AudioLoader(QThread):
             self.done.emit(self.media, data, audio.peaks(data))
         except Exception as e:
             self.failed.emit(str(e))
+
+
+class _Mixer(QThread):
+    """Mixes away from the window when a sound must first be cleaned, or a clip sped up."""
+
+    done = Signal(object, object, object)
+
+    def __init__(self, sign, pieces, tracks, treat, length, key, parent=None):
+        super().__init__(parent)
+        self.args = sign, pieces, tracks, treat, length, key
+
+    def run(self):
+        sign, pieces, tracks, treat, length, key = self.args
+        made = {k: effects.treat(tracks[path], fx) for k, (path, fx) in treat.items()}
+        self.done.emit(sign, made, mix(pieces, {**tracks, **made}, length, key))
 
 
 class _Transport(QWidget):
@@ -84,9 +100,14 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.job: Job | None = None
         self._loaders: list[_AudioLoader] = []
         self._tracks: dict[str, np.ndarray] = {}        # decoded sound of every clip, by path
+        self._treated: dict[tuple, np.ndarray] = {}     # the same with settings of its own
+        self._mixer: _Mixer | None = None
+        self._only = ""                                 # while singing karaoke, the one sound to play
+        self._remix_soon = QTimer(self, singleShot=True, interval=250)
+        self._remix_soon.timeout.connect(self._remix)
         self._recorder: RecordDialog | None = None
         self._tour: Tour | None = None
-        self._short_time = False
+        self._short_time, self._shown_time = False, ""
         self._job_offset = 0.0
         self.actions_: dict[str, QAction] = {}
         self.setWindowTitle(APP_NAME)
@@ -151,7 +172,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("delete_gap", "Delete and leave a gap", "", lambda: self._delete_clip(False), "Shift+Delete", "Delete the chosen clip and leave its time empty")
         A("duplicate", "Duplicate", "", self._duplicate, "Ctrl+D", "Play the chosen clip twice, captions included")
         A("close_gaps", "Close all gaps", "", self.doc.close_gaps, "", "Remove the black stretches between clips")
-        A("add_video", "Add another video…", "film", self.add_video, "Ctrl+Shift+N", "Join another video on at the end")
+        A("add_video", "Add another video or photo…", "film", self.add_video, "Ctrl+Shift+N", "Join another video or a photo on at the end")
         A("insert_video", "Insert a video at the playhead…", "", lambda: self.add_video(True), "", "Put another video in here. The rest moves later")
         A("mark_in", "Mark start", "mark_in", lambda: self._mark("start"), "I", "Mark where a part begins, to cut it out or keep only it")
         A("mark_out", "Mark end", "mark_out", lambda: self._mark("end"), "O", "Mark where the part ends")
@@ -172,6 +193,12 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("youtube", "YouTube", "youtube", self.open_youtube, "Ctrl+U",
           "Prepare a normal video or a Short for YouTube")
         A("record", "Record", "mic", self.open_recorder, "R", "Record a microphone over the video")
+        A("karaoke", "Karaoke", "stage", self.open_karaoke, "Ctrl+K", "Sing to a backing track in your headphones and record your voice")
+        A("clean", "Clean up the sound", "", self.clean_sound, "", "Less noise and rumble, and softer s sounds")
+        A("speed", "Clip speed and fades", "", lambda: self.inspector.show_page("Sync"), "", "Play the chosen clip slower or faster")
+        A("turn", "Turn the picture right", "", lambda: self.inspector.shape._turn(90), "", "A quarter turn, for the chosen clip or all of them")
+        A("mirror", "Mirror the picture", "", self.inspector.shape._mirror, "", "Swap left and right, as in a selfie")
+        A("phone", "See it on a phone", "", self._next_phone, "Ctrl+P", "Show the video on a phone, upright, then sideways", checkable=True)
         A("add_sound", "Add sound", "music", self.inspector.clips.choose, "", "Add a studio version, music or a voice-over")
         A("sync", "Sync", "sync", lambda: self.inspector.show_page("Sync"), "", "Line up sound and picture by the second")
         A("colour", "Colour", "palette", lambda: self.inspector.show_page("Colour"), "", "Brightness, colour curves and vignette")
@@ -205,12 +232,12 @@ class MainWindow(FramelessMixin, QMainWindow):
             "File": ["new", "open", None, "save", "save_as", None, "import_lyrics", "export_srt", "export_lrc", "text", None,
                      "export", "youtube", None, "quit"],
             "Edit": ["undo", "redo", None, "select_all", "add", "split", "merge", "delete", None, "ripple"],
-            "Clip": ["cut", "trim_start", "trim_end", None, "delete", "delete_gap", "duplicate", "close_gaps", None,
+            "Clip": ["cut", "trim_start", "trim_end", None, "delete", "delete_gap", "duplicate", "close_gaps", "speed", None,
                      "mark_in", "mark_out", "cut_out", "keep_marked", "clear_marks", None, "add_video", "insert_video", None,
                      "link", "ripple"],
             "Lyrics": ["paste", "align", "transcribe", "tap", None, "learn", "setup"],
-            "Sound": ["record", "add_sound", None, "sync", "effects"],
-            "Picture": ["colour", "shape", None, "compare", "safe", "still"],
+            "Sound": ["record", "karaoke", "add_sound", None, "sync", "effects", "clean"],
+            "Picture": ["colour", "shape", "turn", "mirror", None, "phone", "compare", "safe", "still"],
             "Playback": ["play", "back", "forward", "back_s", "forward_s", "previous", "next", "start", "end"],
             "View": ["zoom_in", "zoom_out", "fit"],
             "Help": ["tutorial", "shortcuts", None, "about"],
@@ -230,7 +257,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         for k in ["new", "open", "save", None, "undo", "redo", None, "paste", "align", "transcribe", "tap", None,
-                  "cut", "add", "split", "merge", "delete", None, "record", "add_sound", "sync", "colour", None, "learn"]:
+                  "cut", "add", "split", "merge", "delete", None, "record", "karaoke", "add_sound", "sync", "colour", None, "learn"]:
             if k is None:
                 bar.addSeparator()
             else:
@@ -330,11 +357,14 @@ class MainWindow(FramelessMixin, QMainWindow):
         w.setObjectName("panel")
         row = QHBoxLayout(w)
         row.setContentsMargins(14, 0, 14, 0)
-        self.time_label = QLabel()
+        row.setSpacing(4)
+        self.time_label = TimeLabel()
         self.play_button = tool("play", "Play (Space)", self.player.toggle, kind=RingButton)
         self.loop_button = tool("loop", "Repeat the selected captions", self._set_loop, checkable=True, raised=True)
         self.safe_button = tool("phone", "Shade the parts Instagram covers with its own buttons",
                                 self._toggle_safe, checkable=True, raised=True)
+        self.phone_button = tool("mobile", "See the video on a phone. Press again to turn the phone, and once more to close it",
+                                 self._next_phone, checkable=True, raised=True)
         self.snap_button = tool("magnet", "Snap while dragging in the timeline", self._toggle_snap, checkable=True, raised=True)
         self.snap_button.setChecked(True)
         self.volume = SoftSlider(hue="blue")
@@ -353,6 +383,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         row.addWidget(self.loop_button)
         row.addStretch(1)
         row.addWidget(self.snap_button)
+        row.addWidget(self.phone_button)
         row.addWidget(self.safe_button)
         row.addWidget(speaker)
         row.addWidget(self.volume)
@@ -360,11 +391,23 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     def _fit_transport(self, width: int):
         """The least needed controls leave first when the window is narrow."""
-        self.volume.setVisible(width > 640)
-        self.speaker.setVisible(width > 640)
-        self._short_time = width <= 520
-        self.time_label.setMinimumWidth(72 if self._short_time else 150)
-        self.safe_button.setVisible(width > 440)
+        row = self.play_button.parentWidget().layout()
+        buttons = [row.itemAt(i).widget() for i in range(row.count())]
+        buttons = [b for b in buttons if isinstance(b, QToolButton) and b not in (self.phone_button, self.safe_button)]
+        size = lambda *widgets: sum(w.sizeHint().width() + row.spacing() for w in widgets)
+        times = [self.time_label.width_of(self._time_parts(0.0, short)) for short in (False, True)]
+        room = width - 28 - 3 * row.spacing() - size(*buttons)
+        self._short_time = room < times[0]
+        room -= times[self._short_time]
+        for part, wide in ((self.safe_button,), 0), ((self.phone_button,), 0), ((self.speaker, self.volume), 50):
+            need = size(*part) if not wide else size(self.speaker) + wide + row.spacing()
+            for w in part:
+                w.setVisible(room >= need)
+            if room >= need:
+                room -= need
+                if wide:
+                    self.volume.setFixedWidth(min(96, wide + room))
+        self._shown_time = ""
         self._show_time(self.player.position())
 
     def _job_bar(self) -> QWidget:
@@ -387,6 +430,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.player.playing_changed.connect(self._playing)
         self.player.processing.connect(self.inspector.set_processing)
         d.fx_changed.connect(lambda: self.player.set_fx(d.project.fx))
+        d.track_fx_changed.connect(self._remix_soon.start)
         d.fx_changed.connect(lambda: self._show_time(self.player.position()))
         d.fx_changed.connect(self.inspector.scope_.sound_changed)
         d.grade_changed.connect(self._regrade)
@@ -395,6 +439,8 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.preview.pictured.connect(self.inspector.colour.picture)
         self.inspector.page_changed.connect(lambda _: self.inspector.colour.picture(self.preview.image))
         self.inspector.clips.record.connect(self.open_recorder)
+        self.inspector.clips.karaoke.connect(self.open_karaoke)
+        self.inspector.shape.phone_chosen.connect(self.set_phone)
         self.player.moved.connect(lambda _: self.inspector.scope_.tick())
         v.menu_requested.connect(self._timeline_menu)
         v.clip_opened.connect(lambda _: self.inspector.show_page("Sync"))
@@ -455,7 +501,10 @@ class MainWindow(FramelessMixin, QMainWindow):
         clip = d.project.piece(d.clip) is not None
         for k in ("cut", "trim_start", "trim_end", "mark_in", "mark_out", "ripple", "link"):
             a[k].setEnabled(media)
-        for k in ("delete_gap", "duplicate"):
+        for k in ("turn", "mirror", "phone"):
+            a[k].setEnabled(media and d.media.has_video)
+        a["clean"].setEnabled(d.has_sound)
+        for k in ("delete_gap", "duplicate", "speed"):
             a[k].setEnabled(clip)
         for k in ("cut_out", "keep_marked"):
             a[k].setEnabled(d.marked is not None)
@@ -576,7 +625,7 @@ class MainWindow(FramelessMixin, QMainWindow):
     def _loaded_media(self, path: str):
         info, v = self.doc.media, self.timeline.view
         v.duration = self.doc.length
-        v.thumbs, v.thumb_count, v.waves, self._tracks = {}, {}, {}, {}
+        v.thumbs, v.thumb_count, v.waves, self._tracks, self._treated = {}, {}, {}, {}, {}
         self.player.load(None, v.duration, self.doc.project.fx)
         if info and info.has_video:
             self.reader = PreviewReader(parent=self)
@@ -598,7 +647,7 @@ class MainWindow(FramelessMixin, QMainWindow):
                 info = info_of(path)
             except MediaError:
                 continue
-            v.thumb_count[path] = max(4, min(160, int(info.duration * 1.5)))
+            v.thumb_count[path] = 1 if info.still else max(4, min(160, int(info.duration * 1.5)))
             maker = self.thumbs[path] = ThumbnailMaker(info, v.thumb_count[path], parent=self)
             maker.ready.connect(self._thumb)
             maker.start()
@@ -618,9 +667,17 @@ class MainWindow(FramelessMixin, QMainWindow):
             loader = _AudioLoader(path, self)
             loader.done.connect(self._audio_ready)
             loader.failed.connect(self.notify)
-            loader.finished.connect(lambda one=loader: self._loaders.remove(one))
+            loader.finished.connect(lambda one=loader: self._loaded(one))
             self._loaders.append(loader)
             loader.start()
+        self._show_waiting()
+
+    def _loaded(self, loader):
+        self._loaders.remove(loader)
+        self._show_waiting()
+
+    def _show_waiting(self):
+        self.player.waiting = bool(self._loaders) or self._mixer is not None
 
     def _audio_ready(self, media: str, data, peaks):
         if media not in {self.doc.project.file_of(s) for s in self.doc.project.sounds}:
@@ -631,9 +688,51 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.timeline.view.redraw()
 
     def _remix(self):
-        p = self.doc.project
-        self.player.swap_source(mix(p.heard(), self._tracks, self.doc.length, p.file_of), self.doc.length)
+        """Put together what is heard. Quick work is done at once, slow work in the background."""
+        self._remix_soon.stop()
+        if self._mixer is not None:             # its end brings us back here
+            return
+        p, length = self.doc.project, self.doc.length
+        pieces = [replace(s, muted=False) for s in p.sounds if s.track == self._only] if self._only else p.heard()
+        pieces = [replace(s) for s in pieces if p.file_of(s) in self._tracks]
+        names = {s.id: name for s, name in zip(pieces, map(key_of(p), pieces))}
+        key = lambda s: names[s.id]
+        self._treated = {k: v for k, v in self._treated.items() if k in names.values()}
+        sounds = {**self._tracks, **self._treated}
+        if all(key(s) in sounds and is_ready(s, key(s), sounds[key(s)]) for s in pieces):
+            self._heard(mix(pieces, sounds, length, key), length)
+            return
+        treat = {key(s): (p.file_of(s), replace(p.track_fx[s.track])) for s in pieces if key(s) not in sounds}
+        self._mixer = _Mixer((length, self._only, pieces, names), pieces, sounds, treat, length, key, self)
+        self._mixer.done.connect(self._mixed)
+        self._mixer.finished.connect(self._mixer_over)
+        self._stale = False
+        self._show_waiting()
+        self.inspector.set_processing(True)
+        self._mixer.start()
+
+    def _heard(self, sound, length: float):
+        self.player.swap_source(sound, length)
         self.inspector.scope_.sound_changed()
+
+    def _mixed(self, sign, made: dict, sound):
+        """Keep what was worked out, and play it unless something has changed meanwhile."""
+        p = self.doc.project
+        if all(path in self._tracks for path, *_ in made):
+            self._treated.update(made)
+        now = [replace(s, muted=False) for s in p.sounds if s.track == self._only] if self._only else p.heard()
+        now = [replace(s) for s in now if p.file_of(s) in self._tracks]
+        self._stale = sign != (self.doc.length, self._only, now, {s.id: key_of(p)(s) for s in now})
+        if not self._stale:
+            self._heard(sound, sign[0])
+
+    def _mixer_over(self):
+        mixer, self._mixer = self._mixer, None
+        mixer.deleteLater()
+        self._show_waiting()
+        self.inspector.set_processing(False)
+        if self._stale:
+            self._remix()
 
     def _clips_changed(self):
         """A clip moved. While it is being dragged only the picture follows; the sound is mixed on release."""
@@ -655,6 +754,32 @@ class MainWindow(FramelessMixin, QMainWindow):
         self._recorder.finished.connect(self._recorder_closed)
         self._recorder.setModal(True)
         self._recorder.show()
+
+    def open_karaoke(self):
+        if self._recorder is not None:
+            self._recorder.raise_()
+            return
+        self.player.pause()
+        if self.doc.media is None:              # a song alone is enough to start with
+            path, _ = QFileDialog.getOpenFileName(self, "Choose a song or video to sing to", self._last_folder(), MEDIA_FILTER)
+            if path:
+                self.new_project(path)
+            if self.doc.media is None:
+                return
+        self._recorder = KaraokeDialog(self.doc, self.player, self._listen_to, self.set_up_speech, self)
+        self._recorder.taken.connect(self._recorded)
+        self._recorder.finished.connect(self._recorder_closed)
+        self._recorder.setModal(True)
+        self._recorder.show()
+
+    def _listen_to(self, track: str):
+        """Play one sound alone, or everything again when ``track`` is empty."""
+        self._only = track
+        self._remix()
+
+    def clean_sound(self):
+        self.inspector.show_page("Effects")
+        self.doc.set_fx(TIDY, "Clean up sound")
 
     def _recorder_closed(self):
         self._recorder.deleteLater()
@@ -680,7 +805,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         if shot is None:
             return None
         path = self.doc.project.file_of(shot)
-        return (path, max(0.0, shot.begin + t - shot.offset)) if Path(path).exists() else None
+        return (path, max(0.0, shot.source(t))) if Path(path).exists() else None
 
     def _compare(self):
         self.preview.compare = self.actions_["compare"].isChecked()
@@ -700,7 +825,8 @@ class MainWindow(FramelessMixin, QMainWindow):
             one = shapes.addAction("Same as filmed" if key == "original" else key, lambda k=key: self.doc.set_frame(shape=k))
             one.setCheckable(True)
             one.setChecked(key == now)
-        menu.addAction(a["compare"])
+        for k in ("turn", "mirror", "phone", "compare"):
+            menu.addAction(a[k])
         if not self.doc.project.grade.is_neutral():
             menu.addAction("Back to the original picture", self.inspector.colour._reset)
         menu.addSeparator()
@@ -741,6 +867,11 @@ class MainWindow(FramelessMixin, QMainWindow):
                 one.setCheckable(True)
                 one.setChecked(bool(getattr(x, key)))
                 one.setToolTip("One second. Set another length on the Sync page")
+            speeds = self._menu(menu.addMenu("Speed"))
+            for v in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0):
+                one = speeds.addAction("Normal" if v == 1 else f"{v:.0%}", lambda v=v: doc.set_speed(item, v))
+                one.setCheckable(True)
+                one.setChecked(abs(x.speed - v) < 1e-6)
             for k in ("link", "ripple", None):
                 menu.addSeparator() if k is None else menu.addAction(a[k])
             menu.addAction("Exact start time…", lambda: self.inspector.show_page("Sync"))
@@ -753,7 +884,7 @@ class MainWindow(FramelessMixin, QMainWindow):
             else:
                 menu.addAction("Turn the sound on" if x.muted else "Silence this clip",
                                lambda: doc.set_piece(item, "Mute sound", muted=not x.muted))
-                menu.addAction(a["effects"])
+                menu.addAction("Effects on this sound", lambda: (doc.aim_fx(x.track), self.inspector.show_page("Effects")))
                 if x.extra:
                     menu.addAction("Remove this whole sound", lambda: doc.remove_sound(x.track))
         menu.popup(at)
@@ -791,15 +922,19 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.lyrics.set_time(t, playing)
         self._show_time(t)
 
+    def _time_parts(self, t: float, short: bool) -> tuple[str, str, str]:
+        rate, long = self.doc.project.fx.rate, self.player.duration
+        return (clock(t, hours=long >= 3600), "" if short else f"  of {clock(long)}",
+                "" if short or abs(rate - 1) < 1e-6 else f"  {rate:.0%} speed")
+
     def _show_time(self, t: float):
-        rate = self.doc.project.fx.rate
-        total = clock(self.player.duration)
-        text = clock(t)
-        if not self._short_time:
-            text += f"  <span style='color:{theme.MUTED}'>of {total}</span>"
-        if abs(rate - 1) > 1e-6 and not self._short_time:
-            text += f"<span style='color:{theme.ACCENT}'>  {rate:.0%} speed</span>"
-        self.time_label.setText(text)
+        total = "".join(self._time_parts(0.0, False))
+        if self._shown_time and total != self._shown_time:      # another length or speed: see what still fits
+            self._shown_time = total
+            self._fit_transport(self.play_button.parentWidget().width())
+            return
+        self._shown_time = total
+        self.time_label.show_time(self._time_parts(t, self._short_time))
         self.play_button.set_share(t / self.player.duration if self.player.duration else 0)
 
     def _playing(self, on: bool):
@@ -836,6 +971,16 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.preview.show_safe = self.safe_button.isChecked()
         self.actions_["safe"].setChecked(self.preview.show_safe)
         self.preview.update()
+
+    def set_phone(self, kind: str):
+        """Show the video on a phone: "", "upright" or "sideways"."""
+        self.preview.set_phone(kind)
+        self.phone_button.setChecked(bool(kind))
+        self.actions_["phone"].setChecked(bool(kind))
+        self.inspector.shape.phone.set(kind or "off")
+
+    def _next_phone(self):
+        self.set_phone({"": "upright", "upright": "sideways"}.get(self.preview.phone, ""))
 
     def _toggle_snap(self):
         self.timeline.view.snap = self.snap_button.isChecked()
@@ -897,8 +1042,8 @@ class MainWindow(FramelessMixin, QMainWindow):
         QSettings().setValue("ripple", self.doc.ripple)
 
     def add_video(self, here: bool = False):
-        kinds = " ".join("*" + e for e in VIDEO_TYPES)
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add a video", self._last_folder(), f"Video ({kinds})")
+        kinds = " ".join("*" + e for e in VIDEO_TYPES + IMAGE_TYPES)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add a video or photo", self._last_folder(), f"Video or photo ({kinds})")
         for path in reversed(paths) if here else paths:
             self.doc.add_video(path, self.player.position() if here else None)
 
@@ -1046,7 +1191,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         p = self.doc.project
         sound, by, first, last = p.sound(self._job_sound), self._job_offset, 0.0, self.doc.length
         if sound and len(p.tracks()[sound.track]) == 1:         # it may have been moved while the work went on
-            by, last = sound.offset - sound.begin, min(last, sound.stop)
+            by, last = by if sound.speed != 1 else sound.offset - sound.begin, min(last, sound.stop)
             first = max(first, sound.offset) if sound.begin else first
         out = []
         for c in cues:
@@ -1153,7 +1298,7 @@ class MainWindow(FramelessMixin, QMainWindow):
     def dropEvent(self, e):
         path = e.mimeData().urls()[0].toLocalFile()
         onto = self.timeline.rect().contains(self.timeline.mapFrom(self, e.position().toPoint()))
-        if onto and self.doc.media and path.lower().endswith(tuple(VIDEO_TYPES)) and self.doc.media.has_video:
+        if onto and self.doc.media and path.lower().endswith(VIDEO_TYPES + IMAGE_TYPES) and self.doc.media.has_video:
             self.doc.add_video(path)            # dropped on the timeline: join it on
         elif onto and self.doc.media and path.lower().endswith(tuple(AUDIO_TYPES)):
             self.inspector.clips.add_file(path)
@@ -1171,6 +1316,10 @@ class MainWindow(FramelessMixin, QMainWindow):
         QSettings().setValue("window/geometry", self.saveGeometry())
         if self._recorder is not None:
             self._recorder.close()
+        self._remix_soon.stop()
+        if self._mixer is not None:
+            self._mixer.blockSignals(True)
+            self._mixer.wait()
         self.player.close()
         self.inspector.scope_.close_down()
         self.inspector.clips.close_down()

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+import math
+import re
+
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -154,6 +157,51 @@ def tool(icon: str, tip: str, on_click=None, checkable: bool = False, size: int 
     if on_click:
         b.clicked.connect(lambda *_: on_click())
     return b
+
+
+class TimeLabel(QWidget):
+    """The time now, the whole length and the speed. Every digit has its own place, so nothing moves while it counts."""
+
+    def __init__(self):
+        super().__init__()
+        self._parts: tuple[str, str, str] = ("", "", "")
+        self._short = False
+        self.setAccessibleName("Time now")
+
+    def show_time(self, parts: tuple[str, str, str]):
+        shape = lambda p: [re.sub(r"\d", "0", x) for x in p]
+        resized = shape(parts) != shape(self._parts) or not self.minimumWidth()
+        self._parts = parts
+        if resized:
+            self._fit()
+        self.update()
+
+    def text(self) -> str:
+        return "".join(self._parts)
+
+    def _advance(self, c: str) -> float:
+        m = QFontMetricsF(self.font())
+        return max(m.horizontalAdvance(d) for d in "0123456789") if c.isdigit() else m.horizontalAdvance(c)
+
+    def width_of(self, parts) -> int:
+        return math.ceil(sum(self._advance(c) for c in "".join(parts))) + 2
+
+    def _fit(self):
+        self.setFixedWidth(self.width_of(self._parts))
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+
+    def paintEvent(self, _):
+        p, x = QPainter(self), 0.0
+        for text, colour in zip(self._parts, (theme.TEXT, theme.MUTED, theme.ACCENT)):
+            p.setPen(QColor(colour))
+            for c in text:
+                w = self._advance(c)
+                p.drawText(QRectF(x, 0, w, self.height()), Qt.AlignmentFlag.AlignCenter, c)
+                x += w
 
 
 def dress_mark(icon: str, size: int = 18) -> QLabel:

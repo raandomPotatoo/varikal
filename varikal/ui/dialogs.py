@@ -161,6 +161,13 @@ class ExportDialog(SoftDialog):
         super().reject()
 
 
+def _needs(table: QTableWidget, b):
+    """A button that can only be pressed while something in ``table`` is selected."""
+    b.setEnabled(False)
+    table.itemSelectionChanged.connect(lambda: b.setEnabled(bool(table.selectedIndexes())))
+    return b
+
+
 class TrainDialog(SoftDialog):
     """Teach the app: songs to learn from, models made here, spellings learned."""
 
@@ -227,7 +234,7 @@ class TrainDialog(SoftDialog):
         col.addWidget(self.songs, 1)
         row = QHBoxLayout()
         row.addWidget(button("Add songs…", self._add_songs, tip="Choose songs; each needs its lyrics in a text file"))
-        row.addWidget(button("Remove", self._remove_song, tip="Take the selected songs off the list"))
+        row.addWidget(_needs(self.songs, button("Remove", self._remove_song, tip="Take the selected songs off the list")))
         row.addStretch(1)
         col.addLayout(row)
         self.corrections = QCheckBox()
@@ -366,9 +373,10 @@ class TrainDialog(SoftDialog):
         self.models = self._table("Model", "Clips", "Wrong letters before", "after", "In use")
         col.addWidget(self.models, 1)
         row = QHBoxLayout()
-        row.addWidget(button("Use this model", lambda: self._set_model(True), tip="Listen with the selected model from now on"))
-        row.addWidget(button("Stop using it", lambda: self._set_model(False), tip="Go back to the ready-made model"))
-        row.addWidget(button("Delete", self._delete_model, tip="Delete the selected model from this computer"))
+        for b in (button("Use this model", lambda: self._set_model(True), tip="Listen with the selected model from now on"),
+                  button("Stop using it", lambda: self._set_model(False), tip="Go back to the ready-made model"),
+                  button("Delete", self._delete_model, tip="Delete the selected model from this computer")):
+            row.addWidget(_needs(self.models, b))
         row.addStretch(1)
         col.addLayout(row)
         self._fill_models()
@@ -407,7 +415,7 @@ class TrainDialog(SoftDialog):
         self.words = self._table("Heard", "You write")
         col.addWidget(self.words, 1)
         row = QHBoxLayout()
-        row.addWidget(button("Forget selected", self._forget, tip="Remove the selected spellings"))
+        row.addWidget(_needs(self.words, button("Forget selected", self._forget, tip="Remove the selected spellings")))
         row.addWidget(button("Forget everything", self._forget_all, tip="Remove every learned spelling"))
         row.addStretch(1)
         col.addLayout(row)

@@ -8,7 +8,7 @@ Everything runs on your computer. The internet is used only to download the spee
 
 ## Install
 
-**Windows 10 or 11:** run `Varikal-Setup-1.2.1.exe`. Python is included and no administrator password is needed.
+**Windows 10 or 11:** run `Varikal-Setup-1.3.0.exe`. Python is included and no administrator password is needed.
 The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
 (about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.
@@ -60,7 +60,9 @@ Your files are never changed; anything you cut or trim can be brought back.
 - **Trim** by dragging either end of a clip, or press **Q** or **W** to trim its start or end to the playhead.
 - **Reorder** by dragging a clip past its neighbour. **Ctrl + D** plays it twice.
 - **Mark a part** with **I** and **O**, then cut it out (**X**) or keep only that part (**Shift + X**).
-- **Join videos** with **Clip > Add another video**, or drop them on the timeline. Other sizes are fitted to the first video.
+- **Join videos** with **Clip > Add another video or photo**, or drop them on the timeline. Other sizes are fitted to the first video.
+- **Change a clip's speed** from its right-click menu or **Sound > Sync**, from 25% to 400%. The pitch stays and captions keep up.
+- **Turn, mirror, zoom or move the picture** in **Picture > Shape**, for one clip or all of them.
 - **Fade** a clip in or out from its right-click menu, or set the seconds in **Sound > Sync**.
 - **Link picture and sound** (**L**) decides whether they move together or on their own.
 - **Move the rest along** (**N**): when you resize or move a caption, word or clip, everything after it moves too.
@@ -74,10 +76,30 @@ The picture and every sound are clips in the timeline. Drag one sideways, or typ
 **Record** adds a microphone take, **Add sound** adds a studio version or music, and *Match to the original sound*
 lines up two recordings of the same performance by itself. Captions follow the sound they were made from.
 
+## Clean up and shape a voice
+
+**Sound > Effects** works on everything together, or on one sound: choose it beside *Change*.
+
+- **Clean up**: steady noise, rumble, electric hum, sharp s sounds and silence between phrases. *Clean up this sound* is a good start.
+- **Character**: a bigger or smaller voice on the same notes, warmth, air, grit and doubling.
+- Pitch, speed, reverb, echo, tone, compression and level, as well as ready-made sounds.
+
+Noise removal suits steady noise such as fans and hiss. It cannot remove another singer, a horn or a barking dog.
+
+## Karaoke
+
+1. Open a video or song and time its lyrics, then press **Karaoke** (**Ctrl + K**).
+2. Choose the microphone and headphones. **Test** plays a short sound in the headphones.
+3. **Add a track** from a file, or use **Remove singer** to make one from the song. That needs the speech tools.
+4. Press **Record** and sing. The lyrics fill with colour, and only the music plays in the headphones.
+
+Each take is added in step, cleaned and given some room. Use wired headphones if you can: wireless ones play late, which
+*Voice timing* corrects. You do not hear your own voice through the headphones while recording.
+
 ## Colour, curves and shape
 
 Right-click the picture for brightness, contrast, warmth, RGB curves, vignette, ready-made looks and video shape.
-The preview uses the same filters as the saved video.
+The preview uses the same filters as the saved video. **Ctrl + P** shows it on a phone, upright and then sideways.
 
 ## YouTube
 
@@ -137,6 +159,8 @@ Training the Tiny model on 71 short Hindi clips took it from 48% to 26% on clips
 | N, L | Move the rest along; link picture and sound |
 | S, M, A | Split, join, add captions |
 | R | Record |
+| Ctrl + K | Karaoke |
+| Ctrl + P | See it on a phone |
 | Ctrl + U | YouTube |
 | F1 | Tutorial |
 | Ctrl + wheel | Zoom the timeline |

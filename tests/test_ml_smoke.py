@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 TIKTOKEN = os.environ.get("VARIKAL_TIKTOKEN", "")
 pytestmark = pytest.mark.skipif(not Path(TIKTOKEN).is_file(), reason="set VARIKAL_TIKTOKEN to run")
@@ -207,6 +208,10 @@ def test_aligner_and_separator_run(monkeypatch, make_video):
     assert len(v) == pytest.approx(4 * audio.SPEECH_RATE, rel=0.05) and v.dtype == np.float32
     assert max(seen) > 0.5 and torch.is_tensor(torch.zeros(1))
     assert separate.vocals(str(src)) is not None      # second call comes from the cache
+    out = src.with_name("music.wav")
+    separate.backing(str(src), str(out), use_gpu=False)
+    music, rate = sf.read(out)
+    assert music.shape[1] == 2 and len(music) / rate == pytest.approx(4, rel=0.05)
 
 
 def test_broken_gpu_libraries_fall_back_to_the_processor(monkeypatch):

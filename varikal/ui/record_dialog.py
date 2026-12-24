@@ -65,15 +65,16 @@ class RecordDialog(SoftDialog):
 
     taken = Signal(str, float)
 
-    def __init__(self, doc, player, parent=None):
-        super().__init__("Record a microphone", parent)
+    def __init__(self, doc, player, parent=None, title: str = "Record a microphone"):
+        super().__init__(title, parent)
         self.doc, self.player, self.rec = doc, player, None
         self.setMinimumWidth(500)
         col = self.body
         self.has_video = doc.media is not None
-        col.addWidget(label("Your singing is recorded from the playhead and added as its own sound. Wear headphones, "
+        self.intro = label("Your singing is recorded from the playhead and added as its own sound. Wear headphones, "
                             "or the microphone will also pick up the speakers." if self.has_video else
-                            "Record a song here and it opens as a new project. Add a video to it later.", "muted", True))
+                            "Record a song here and it opens as a new project. Add a video to it later.", "muted", True)
+        col.addWidget(self.intro)
         self.device = QComboBox()
         self.device.setAccessibleName("Microphone")
         self.device.setToolTip("The microphone to record. If yours is missing, plug it in and press Look again.")
@@ -83,6 +84,7 @@ class RecordDialog(SoftDialog):
         self.again = button("Look again", self._find, tip="Look for a microphone you have just plugged in")
         row.addWidget(self.again)
         col.addLayout(row)
+        self._more(col)
         self.meter = LevelMeter()
         col.addWidget(self.meter)
         self.status = label("", "muted", True)
@@ -108,6 +110,9 @@ class RecordDialog(SoftDialog):
         self._spare = projects_dir() / ".level check.wav"
         player.playing_changed.connect(self._player_stopped)
         self._find(False)
+
+    def _more(self, col):
+        """Room for further controls, under the microphone."""
 
     # --- microphone ---------------------------------------------------------
     def _find(self, fresh: bool = True):
@@ -212,7 +217,7 @@ class RecordDialog(SoftDialog):
             if self.mute_old.isChecked():
                 for s in list(self.doc.project.sounds):
                     if not s.path and not s.muted:
-                        self.doc.set_sound(s.id, "Mute sound", muted=True)
+                        self.doc.set_sound(s.track, "Mute sound", muted=True)
             loud = " It was too loud in places; turn the microphone down for the next one." if rec.clipped else ""
             self.status.setText(f"Added a recording of {length:.0f} seconds.{loud} "
                                 "Record again for another, or close this window.")

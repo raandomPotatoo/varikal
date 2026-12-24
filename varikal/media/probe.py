@@ -8,6 +8,7 @@ from pathlib import Path
 import av
 
 VIDEO_TYPES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi")
+IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 AUDIO_TYPES = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus")
 
 
@@ -31,6 +32,7 @@ class MediaInfo:
     color_primaries: int = 2
     color_transfer: int = 2
     audio_codec: str = ""
+    still: bool = False     # a photo, which can be shown for as long as you like
 
     @property
     def matrix(self) -> str:
@@ -73,6 +75,8 @@ def probe(path: str | Path) -> MediaInfo:
                 info.width, info.height = (h, w) if rot in (90, 270) else (w, h)
                 info.rotation = rot
                 info.fps = float(v.average_rate or v.guessed_rate or 30)
+                if Path(path).suffix.lower() in IMAGE_TYPES:
+                    info.still, info.duration, info.fps = True, 3600.0, 30.0
                 info.pix_fmt = cc.pix_fmt or "yuv420p"
                 info.color_range = int(cc.color_range or 0)
                 info.color_space = int(cc.colorspace if cc.colorspace is not None else 2)
