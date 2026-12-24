@@ -435,7 +435,7 @@ def test_dragging_the_picture_keeps_captions_with_the_sound(window):
     lane, *_ = v.clips()["video"]
     times = [c.start for c in doc.project.cues]
     drag(v, QPointF(v.x(2.0), lane.center().y()), v.x(2.5) - v.x(2.0))
-    assert doc.project.video_offset == pytest.approx(0.5, abs=0.05)
+    assert doc.project.shots[0].offset == pytest.approx(0.5, abs=0.05)
     assert [c.start for c in doc.project.cues] == times
 
 
@@ -600,3 +600,201 @@ def test_save_a_still(window, monkeypatch, tmp_path):
     window.save_still()
     m = window.doc.media
     assert QImage(str(out)).size().toTuple() == (m.width, m.height)
+
+
+def grab(view, t, clip, dx, inside=2, modifier=Qt.KeyboardModifier.NoModifier):
+    """Press at ``t`` in a clip's lane, ``inside`` pixels further, and drag sideways."""
+    lane = view.clips()[clip][0]
+    a = QPointF(view.x(t) + inside, lane.center().y()).toPoint()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, modifier, a)
+    for k in (0.3, 0.7, 1.0):
+        QTest.mouseMove(view, QPoint(round(a.x() + dx * k), a.y()))
+        QTest.qWait(5)
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, modifier, QPoint(round(a.x() + dx), a.y()))
+
+
+def ready(w):
+    fill(w)
+    v = w.timeline.view
+    v.snap = False
+    return w.doc, v, w.actions_
+
+
+def test_cut_delete_and_undo_by_keyboard(window):
+    doc, v, a = ready(window)
+    v.setFocus()
+    window.player.seek(1.8)
+    QTest.keyClick(v, Qt.Key.Key_C)
+    assert len(doc.project.shots) == len(doc.project.sounds) == 2 and doc.project.linked and a["link"].isChecked()
+    window.player.seek(3.4)
+    QTest.keyClick(v, Qt.Key.Key_S)                         # with a clip chosen, S cuts it too
+    assert [round(s.offset, 2) for s in doc.project.shots] == [0, 1.8, 3.4]
+    doc.select_clip(doc.project.shots[1].id)
+    QTest.keyClick(v, Qt.Key.Key_Delete)
+    assert doc.length == pytest.approx(6 - 1.6, abs=0.05) and [c.text for c in doc.project.cues] == ["njan ninne"]
+    assert window.player.duration == pytest.approx(doc.length, abs=0.01)
+    for _ in range(3):
+        doc.undo()
+    assert len(doc.project.shots) == 1 and len(doc.project.cues) == 2 and not doc.project.linked
+    doc.select_clip("video")
+    QTest.keyClick(v, Qt.Key.Key_Delete)                    # the last piece stays
+    assert len(doc.project.shots) == 1 and "all that is left" in window.toast.text()
+
+
+def test_the_picture_follows_the_cut(window):
+    doc, v, a = ready(window)
+    asked = []
+    window.reader.request = lambda path, t: asked.append(round(t, 2))
+    doc.cut(2.0)
+    doc.cut(4.0)
+    doc.delete_clip(doc.project.shots[1].id, close=False)
+    window.player.seek(1.0)
+    assert asked[-1] == 1.0
+    n = len(asked)
+    window.player.seek(3.0)
+    assert len(asked) == n and doc.shot_shown(3.0) is None  # black
+    doc.close_gaps()
+    window.player.seek(3.0)
+    assert asked[-1] == 5.0
+    window.player.seek(doc.length)
+    assert doc.shot_shown(doc.length) is not None, "the last picture stays at the very end"
+
+
+def test_trimming_a_clip_with_and_without_the_rest(window):
+    doc, v, a = ready(window)
+    doc.cut(3.0)
+    first, second = (s.id for s in doc.project.shots)
+    grab(v, 3.0, first, -1.0 * v.pps, inside=-3)
+    assert doc.project.piece(first).stop == pytest.approx(2.0, abs=0.05)
+    assert doc.project.sounds[0].stop == pytest.approx(2.0, abs=0.05), "its sound is trimmed too"
+    assert doc.project.piece(second).offset == 3.0 and "black gap" in window.toast.text()
+    doc.undo()
+    a["ripple"].trigger()
+    grab(v, 3.0, first, -1.0 * v.pps, inside=-3)
+    assert doc.project.piece(second).offset == pytest.approx(2.0, abs=0.05) == doc.project.shots[0].stop
+    grab(v, doc.project.shots[0].stop, first, 0.5 * v.pps, inside=-3)      # bring some back
+    assert doc.project.piece(second).offset == pytest.approx(2.5, abs=0.1)
+    grab(v, 0.0, first, 0.5 * v.pps)                                        # and trim the beginning
+    x = doc.project.piece(first)
+    assert x.offset == 0 and x.begin == pytest.approx(0.5, abs=0.05)
+
+
+def test_dragging_a_clip_past_its_neighbour_swaps_them(window):
+    doc, v, a = ready(window)
+    doc.cut(1.8)
+    first, second = (s.id for s in doc.project.shots)
+    grab(v, 1.0, first, 3.5 * v.pps)
+    assert [s.id for s in doc.project.shots] == [second, first]
+    assert [s.offset for s in doc.project.shots] == pytest.approx([0, 4.2], abs=0.05)
+    assert [c.text for c in doc.project.cues] == ["kandu mazha", "njan ninne"]
+    assert doc.project.cues[1].start == pytest.approx(4.7, abs=0.05)
+    doc.undo()
+    grab(v, 1.0, first, 0.3 * v.pps)                        # no room to slide
+    assert doc.project.piece(first).offset == 0 and "in the way" in window.toast.text()
+
+
+def test_resizing_a_caption_can_move_the_rest(window):
+    doc, v, a = ready(window)
+    one, two = (c.id for c in doc.project.cues)
+    get = lambda i: doc.project.cue(i)
+    edge = lambda t, dx, mod=Qt.KeyboardModifier.NoModifier, track="Captions": _pull(v, at(v, t, track), dx, mod)
+    end = lambda: get(one).end - 2 / v.pps
+    edge(end(), 0.4 * v.pps)                                # off: only this one
+    assert get(one).end == pytest.approx(1.9, abs=0.03) and get(two).start == 2.0
+    doc.undo()
+    a["ripple"].trigger()
+    edge(end(), 1.0 * v.pps)                                # on: it can grow past where the next one was
+    assert get(one).end == pytest.approx(2.5, abs=0.03)
+    assert get(two).start == pytest.approx(3.0, abs=0.03) and get(two).words[1].start == pytest.approx(3.6, abs=0.03)
+    doc.undo()
+    assert get(two).start == 2.0
+    edge(get(one).words[0].end, 0.3 * v.pps, track="Words")  # words push words and captions
+    assert get(one).words[1].start == pytest.approx(1.2, abs=0.03) and get(one).words[1].end == pytest.approx(1.8, abs=0.03)
+    assert get(two).start == pytest.approx(2.3, abs=0.03)
+    doc.undo()
+    edge(1.0, 0.5 * v.pps)                                  # moving one takes those after it
+    assert get(one).start == pytest.approx(1.0, abs=0.03) and get(two).start == pytest.approx(2.5, abs=0.03)
+    doc.undo()
+    edge(get(two).start + 2 / v.pps, 0.3 * v.pps)           # the left edge pulls the earlier ones
+    assert get(two).start == pytest.approx(2.3, abs=0.03) and get(one).start == pytest.approx(0.8, abs=0.03)
+    doc.undo()
+    edge(end(), 99 * v.pps)                                 # nothing leaves the video
+    assert get(two).end == pytest.approx(doc.length, abs=0.01) and "reached the end" in window.toast.text()
+    doc.undo()
+    edge(end(), 0.4 * v.pps, Qt.KeyboardModifier.AltModifier)       # Alt turns it round once
+    assert get(two).start == 2.0
+    window.inspector.show_page("Timing")
+    doc.undo()
+    doc.select([one])
+    window.inspector.table.item(0, 2).setText("1.2")        # typed times follow the switch too
+    assert get(two).start == pytest.approx(2.3, abs=0.01)
+
+
+def _pull(view, start, dx, mod):
+    a = start.toPoint()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, mod, a)
+    for k in (0.3, 0.7, 1.0):
+        QTest.mouseMove(view, QPoint(round(a.x() + dx * k), a.y()))
+        QTest.qWait(5)
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, mod, QPoint(round(a.x() + dx), a.y()))
+
+
+def test_marked_part_is_cut_out_or_kept(window):
+    doc, v, a = ready(window)
+    window.player.seek(1.7)
+    a["mark_in"].trigger()
+    window.player.seek(3.5)
+    a["mark_out"].trigger()
+    a["cut_out"].trigger()
+    assert doc.length == pytest.approx(4.2, abs=0.05) and len(doc.project.cues) == 1 and doc.marks == (None, None)
+    doc.undo()
+    doc.mark(1.7, 3.5)
+    a["keep_marked"].trigger()
+    assert doc.length == pytest.approx(1.8, abs=0.05) and doc.project.cues[0].start == pytest.approx(0.3, abs=0.02)
+
+
+def test_adding_a_video_of_another_shape(window, make_video):
+    doc, v, a = ready(window)
+    other = str(make_video("tall.mp4", secs=3))
+    doc.add_video(other, 3.0)
+    assert [round(s.offset, 1) for s in doc.project.shots] == [0, 3, 6] and doc.length == pytest.approx(9, abs=0.1)
+    wait(lambda: v.thumbs.get(other) and other in window._tracks)
+    window.player.seek(4.0)
+    assert window._source(4.0) == (other, pytest.approx(1.0))
+    doc.save()
+    window.open_project(doc.project.path)
+    assert len(window.doc.project.shots) == 3
+
+
+def test_clip_menus_fades_and_silence(window):
+    from PySide6.QtWidgets import QMenu
+    doc, v, a = ready(window)
+    doc.cut(3.0)
+    clip = doc.project.sounds[1].id
+    for kind, item in (("sound", clip), ("video", doc.project.shots[0].id)):
+        window._timeline_menu(kind, item, QPoint(10, 10))
+        texts = [x.text() for x in QApplication.activePopupWidget().actions()]
+        assert {"Cut", "Delete", "Duplicate", "Fade in", "Move the rest along"} <= set(texts)
+        QApplication.activePopupWidget().close()
+    doc.select_clip(clip)
+    window.inspector.show_page("Sync")
+    window.inspector.clips.fades["fade_out"].changed.emit(1.5)
+    assert doc.project.sounds[1].fade_out == doc.project.shots[1].fade_out == 1.5
+    doc.set_piece(clip, "Mute sound", muted=True)
+    assert [s.muted for s in doc.project.sounds] == [False, True]
+    doc.duplicate_clip(clip)
+    assert len(doc.project.shots) == 3 and doc.length == pytest.approx(9, abs=0.1)
+
+
+def test_dragging_stays_quick_with_a_long_song(window):
+    doc, v, a = ready(window)
+    window._use_cues([Cue.from_words([Word(f"w{k}", i * 0.02 + k * 0.003, i * 0.02 + k * 0.003 + 0.003) for k in range(6)])
+                      for i in range(290)], "Listen", False)
+    a["ripple"].trigger()
+    doc.begin("Trim caption", "cues")
+    t = time.perf_counter()
+    for k in range(10):
+        from varikal.core import edit
+        doc.retry(lambda p: edit.push_end(p, p.cues[5].id, "end", 0.14 + k * 0.001, 6.0))
+    assert (time.perf_counter() - t) / 10 < 0.12
+    doc.commit()

@@ -7,11 +7,12 @@ from PySide6.QtCore import QLineF, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QScrollBar, QVBoxLayout, QWidget
 
+from ..core import edit
 from ..core.lyricfile import clock
 from ..core.model import MIN_WORD, Cue
 from ..media.audio import PEAKS_PER_SECOND
 from . import soft, theme
-from .document import Document
+from .document import CLIPS, Document
 from .widgets import SoftSlider, tool
 
 HEAD = 82          # width of the track names
@@ -37,8 +38,9 @@ class TimelineView(QWidget):
         self.snap = True
         self.follow = True
         self.waves: dict[str, np.ndarray] = {}        # loudness of each sound file, by path
-        self.thumbs: dict[int, QImage] = {}
-        self.thumb_count = 0
+        self.thumbs: dict[str, dict[int, QImage]] = {}      # small pictures of each file, by path and number
+        self.thumb_count: dict[str, int] = {}
+        self._drop: float | None = None               # where a dragged piece would go in
         self._base: QPixmap | None = None
         self._drag: dict | None = None
         self._snap_at: float | None = None
@@ -46,7 +48,7 @@ class TimelineView(QWidget):
         self._size_up()
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setAccessibleName("Timeline")
-        for s in (doc.cues_changed, doc.selection_changed, doc.clip_selected):
+        for s in (doc.cues_changed, doc.selection_changed, doc.clip_selected, doc.marks_changed):
             s.connect(self.redraw)
         for s in (doc.clips_changed, doc.project_changed):
             s.connect(self._clips_changed)
@@ -57,7 +59,12 @@ class TimelineView(QWidget):
         return self.waves.get(self.doc.project.video, np.zeros(1, np.float32))
 
     def _size_up(self):
-        self.setMinimumHeight(196 + 40 * (len(self.doc.project.sounds) - 1))
+        self.setMinimumHeight(196 + 40 * max(0, len(self._lanes()) - 1))
+
+    def _lanes(self) -> dict[str, list]:
+        """The pieces of each sound, the video's own sound first."""
+        lanes = {k: v for k, v in self.doc.project.tracks().items() if k != "video"}
+        return {k: lanes[k] for k in sorted(lanes, key=lambda k: k != "original")}
 
     def _clips_changed(self):
         self._size_up()
@@ -115,7 +122,7 @@ class TimelineView(QWidget):
     # --- layout -------------------------------------------------------------
     def tracks(self) -> dict[str, QRectF]:
         w, free = self.width(), self.height() - RULER
-        out, y, more = {}, float(RULER), len(self.doc.project.sounds) - 1
+        out, y, more = {}, float(RULER), len(self._lanes()) - 1
         lanes = [("Video", 0.24), ("Captions", 0.24), ("Words", 0.18), ("Sound", 0.34)]
         lanes += [(f"Sound {i + 2}", 0.26) for i in range(more)]
         total = sum(share for _, share in lanes)
@@ -130,12 +137,33 @@ class TimelineView(QWidget):
         m, p, lanes = self.doc.media, self.doc.project, self.tracks()
         out = {}
         if m and m.has_video:
-            out["video"] = (lanes["Video"], p.video_offset, p.video_offset + m.duration)
-        for i, s in enumerate(p.sounds):
-            wave = self.waves.get(p.file_of(s))
-            if wave is not None and len(wave) > 1:
-                out[s.id] = (lanes["Sound" if not i else f"Sound {i + 1}"], s.offset, s.offset + len(wave) / PEAKS_PER_SECOND)
+            for s in p.shots:
+                out[s.id] = (lanes["Video"], s.offset, s.stop)
+        for i, lane in enumerate(self._lanes().values()):
+            for s in lane:
+                if len(self.waves.get(p.file_of(s), ())) > 1:
+                    out[s.id] = (lanes["Sound" if not i else f"Sound {i + 1}"], s.offset, s.stop)
         return out
+
+    def edge_at(self, pos: QPointF) -> tuple[str, str]:
+        """The piece and end under the mouse. Between two touching pieces it is the one the mouse is in."""
+        if pos.x() < HEAD:
+            return "", ""
+        near = []
+        for k, (lane, a, b) in self.clips().items():
+            if lane.contains(pos) and (b - a) * self.pps > 4 * EDGE:
+                for side, at in (("start", a), ("end", b)):
+                    away = (pos.x() - self.x(at)) * (1 if side == "start" else -1)      # positive is inside
+                    if -EDGE / 2 <= away <= EDGE + 1:
+                        near.append((away < 0, abs(away), k, side))
+        return min(near)[2:] if near else ("", "")
+
+    def gap_at(self, pos: QPointF) -> tuple[float, float] | None:
+        """The black stretch between two pieces of picture under the mouse."""
+        shots, t = self.doc.project.shots, self.time(pos.x())
+        if pos.x() < HEAD or not self.tracks()["Video"].contains(pos):
+            return None
+        return next(((x.stop, y.offset) for x, y in zip(shots, shots[1:]) if x.stop + 1e-3 < t < y.offset - 1e-3), None)
 
     def clip_at(self, pos: QPointF) -> str:
         t = self.time(pos.x())
@@ -167,6 +195,8 @@ class TimelineView(QWidget):
         if self._snap_at is not None:
             p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(self.x(self._snap_at), RULER), QPointF(self.x(self._snap_at), self.height()))
+        if self._drop is not None:
+            p.fillRect(QRectF(self.x(self._drop) - 2, RULER, 4, self.height() - RULER), QColor(theme.ACCENT))
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         x = self.x(self.t)
         p.setPen(QPen(QColor(theme.PLAYHEAD), 1.5))
@@ -203,31 +233,60 @@ class TimelineView(QWidget):
             for r in tracks.values():
                 wells.addRoundedRect(self._well(r), 10, 10)
             p.setClipPath(wells, Qt.ClipOperation.IntersectClip)
+            project = self.doc.project
+            chosen = {x.id for x in edit.group(project, self.doc.clip)}
+            alone = {lane[0].id for lane in project.tracks().values() if len(lane) == 1}
+            self._gaps(p, tracks["Video"])
             for key, (lane, a, b) in self.clips().items():
-                if key == "video":
-                    self._video(p, lane)
-                else:
-                    self._sound(p, lane, self.doc.project.sound(key), a, b)
-                self._clip_edge(p, key, lane, a, b)
+                if self.x(b) < HEAD or self.x(a) > self.width():
+                    continue
+                piece = project.piece(key)
+                p.save()
+                p.setClipRect(QRectF(self.x(a), lane.top(), (b - a) * self.pps, lane.height()), Qt.ClipOperation.IntersectClip)
+                self._video(p, lane, piece) if piece.track == "video" else self._sound(p, lane, piece, a, b)
+                self._fades(p, lane, piece)
+                p.restore()
+                self._clip_edge(p, key in chosen, key in alone, lane, a, b)
             self._unsaved(p)
             self._captions(p, tracks["Captions"], tracks["Words"])
             p.restore()
         for name, r in tracks.items():
             p.setPen(QColor(theme.MUTED))
             if name.startswith("Sound "):
-                name = self.doc.project.sounds[int(name[6:]) - 1].name
+                name = list(self._lanes().values())[int(name[6:]) - 1][0].name
             p.drawText(QRectF(12, r.top(), HEAD - 16, r.height()), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, HEAD - 18))
 
-    def _clip_edge(self, p: QPainter, key: str, lane: QRectF, a: float, b: float):
+    def _gaps(self, p: QPainter, lane: QRectF):
+        """Mark the stretches where the saved video will be black."""
+        shots = self.doc.project.shots
+        for x, y in zip(shots, shots[1:]):
+            r = QRectF(self.x(x.stop), lane.top() + 3, (y.offset - x.stop) * self.pps, lane.height() - 6)
+            if r.width() < 1:
+                continue
+            p.fillRect(r, QColor("#10141D"))
+            if r.width() > 46:
+                p.setPen(QColor("#AAB7CE"))
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Black")
+
+    def _fades(self, p: QPainter, lane: QRectF, piece):
+        """A dark wedge over the part that fades."""
+        top, low = lane.top() + 3, lane.bottom() - 3
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(10, 14, 24, 150))
+        for long, at, way in ((piece.fade_in, piece.offset, 1), (piece.fade_out, piece.stop, -1)):
+            if long:
+                x = self.x(at)
+                p.drawPolygon(QPolygonF([QPointF(x, top), QPointF(x + way * long * self.pps, top), QPointF(x, low)]))
+
+    def _clip_edge(self, p: QPainter, chosen: bool, alone: bool, lane: QRectF, a: float, b: float):
         """An outline for the clip that is chosen, and how far it was moved."""
         r = QRectF(self.x(a), lane.top() + 3, (b - a) * self.pps, lane.height() - 6).adjusted(1, 0, -1, 0)
-        chosen = key == self.doc.clip
-        if chosen or a:
+        if chosen or a or not alone:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(QColor(theme.ACCENT if chosen else theme.FAINT), 2 if chosen else 1))
             p.drawRoundedRect(r, 8, 8)
-        if a and r.width() > 70:
+        if a and alone and r.width() > 70:
             text = f"{a:+.2f} s".replace("-", "−")
             tag = QRectF(max(r.left(), HEAD) + 5, r.top() + 4, p.fontMetrics().horizontalAdvance(text) + 12, 17)
             p.setPen(Qt.PenStyle.NoPen)
@@ -237,9 +296,16 @@ class TimelineView(QWidget):
             p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
 
     def _unsaved(self, p: QPainter):
-        """Dim whatever comes before the picture: it will not be in the saved video."""
-        if self.doc.media and self.doc.media.has_video and self.doc.project.video_offset > 0:
-            r = QRectF(self.x(0), RULER, self.doc.project.video_offset * self.pps, self.height() - RULER)
+        """Shade the marked stretch, and dim what comes before the picture: that will not be in the saved video."""
+        if self.doc.marked:
+            a, b = self.doc.marked
+            r = QRectF(self.x(a), RULER, (b - a) * self.pps, self.height() - RULER)
+            p.fillRect(r, theme.alpha(theme.ACCENT, 46))
+            p.fillRect(QRectF(r.left(), r.top(), 2, r.height()), QColor(theme.ACCENT))
+            p.fillRect(QRectF(r.right() - 2, r.top(), 2, r.height()), QColor(theme.ACCENT))
+        first = self.doc.project.saved_range(self.doc.media)[0] if self.doc.media and self.doc.media.has_video else 0
+        if first > 0:
+            r = QRectF(self.x(0), RULER, first * self.pps, self.height() - RULER)
             p.fillRect(r, theme.alpha(theme.BG, 150))
             p.setPen(QColor(theme.MUTED))
             if r.width() > 90:
@@ -264,24 +330,28 @@ class TimelineView(QWidget):
             p.drawText(QRectF(x + 4, 2, 80, RULER - 6), Qt.AlignmentFlag.AlignVCenter, text)
             n += 1
 
-    def _video(self, p: QPainter, track: QRectF):
-        if not self.thumb_count or not self.thumbs:
+    def _video(self, p: QPainter, track: QRectF, shot):
+        path = self.doc.project.file_of(shot)
+        thumbs, count = self.thumbs.get(path), self.thumb_count.get(path)
+        if not thumbs or not count:
+            p.fillRect(QRectF(self.x(shot.offset), track.top() + 3, shot.long * self.pps, track.height() - 6), QColor(theme.FAINT))
             return
-        sample = next(iter(self.thumbs.values()))
+        sample = next(iter(thumbs.values()))
         h = track.height() - 6
         w = h * sample.width() / sample.height()
-        start, long = self.x(self.doc.project.video_offset), self.doc.media.duration
+        # The row of pictures is laid out from the start of the file, so cutting and trimming do not disturb it.
+        start, long = self.x(shot.offset - shot.begin), max(0.01, self.doc.file_length(shot))
         end = start + long * self.pps
-        i = max(0, int((HEAD - start) / w))
+        i = max(0, int((max(HEAD, self.x(shot.offset)) - start) / w))
         while True:
             x = start + i * w
             t = i * w / self.pps            # seconds into the video
-            if x > self.width() or t > long:
+            if x > min(self.width(), self.x(shot.stop)) or t > long:
                 break
-            want = min(self.thumb_count - 1, int((t + w / self.pps / 2) / long * self.thumb_count))
-            near = min(self.thumbs, key=lambda k: abs(k - want))
+            want = min(count - 1, int((t + w / self.pps / 2) / long * count))
+            near = min(thumbs, key=lambda k: abs(k - want))
             part = min(1.0, (end - x) / (w - 1))         # the last one is cut where the picture ends
-            img = self.thumbs[near]
+            img = thumbs[near]
             if part > 0:
                 p.drawImage(QRectF(x, track.top() + 3, (w - 1) * part, h), img, QRectF(0, 0, img.width() * part, img.height()))
             i += 1
@@ -292,7 +362,7 @@ class TimelineView(QWidget):
         x0, x1 = max(HEAD, int(self.x(begin))), min(self.width(), int(self.x(end)))
         if x1 <= x0:
             return
-        first = self.time(x0) - begin
+        first = self.time(x0) - begin + sound.begin
         edges = np.clip((first + np.arange(x1 - x0 + 1) / self.pps) * PEAKS_PER_SECOND, 0, len(peaks) - 1).astype(int)
         starts, ends = edges[:-1], np.maximum(edges[1:], edges[:-1] + 1)
         if self.pps < PEAKS_PER_SECOND:
@@ -304,7 +374,7 @@ class TimelineView(QWidget):
         # The drawn height follows the volume, but never leaves the lane.
         tops = np.minimum(1.0, tops * 10 ** (sound.gain / 20))
         tint = QLinearGradient(0, mid - half, 0, mid + half)
-        a, b = theme.HUES["pink" if sound.path else "violet"][1], theme.HUES["orange" if sound.path else "blue"][0]
+        a, b = theme.HUES["pink" if sound.extra else "violet"][1], theme.HUES["orange" if sound.extra else "blue"][0]
         for at, colour in ((0, a), (0.5, b), (1, a)):
             tint.setColorAt(at, QColor(theme.FAINT if sound.muted else colour))
         p.setPen(QPen(tint, 1))
@@ -398,10 +468,18 @@ class TimelineView(QWidget):
         kind, cue, i = self._hit(pos)
         if not kind:
             return
+        clip, side = self.edge_at(pos)
+        if clip:
+            self.doc.select_clip(clip)
+            x = self.doc.project.piece(clip)
+            edge = x.offset if side == "start" else x.stop
+            self._drag = dict(kind="edge", clip=clip, side=side, x=pos.x(), at=edge, now=edge, moved=False,
+                              ripple=self._ripples(e))
+            return
         if clip := self.clip_at(pos):
             self.doc.select([])
             self.doc.select_clip(clip)
-            self._drag = dict(kind="clip", clip=clip, x=pos.x(), at=self.doc.clip_offset(clip), moved=False)
+            self._drag = dict(kind="clip", clip=clip, x=pos.x(), at=self.doc.clip_offset(clip), moved=False, blocked=False)
             return
         self.doc.select_clip("")
         if kind == "scrub":
@@ -420,7 +498,11 @@ class TimelineView(QWidget):
         if kind == "word":
             self.seek.emit(cue.words[i].start)
             return
-        self._drag = dict(kind=kind, cue=cue.id, word=i, at=self.time(pos.x()), moved=False)
+        self._drag = dict(kind=kind, cue=cue.id, word=i, at=self.time(pos.x()), moved=False, ripple=self._ripples(e))
+
+    def _ripples(self, e) -> bool:
+        """Whether this drag takes the rest along. Holding Alt turns the switch around once."""
+        return self.doc.ripple != bool(e.modifiers() & Qt.KeyboardModifier.AltModifier)
 
     def _start_edit(self):
         d = self._drag
@@ -447,30 +529,51 @@ class TimelineView(QWidget):
         if not d["moved"]:
             if abs(pos.x() - d["x"]) < 5:       # a click that wobbled is still a click
                 return
-            doc.begin("Move video" if d["clip"] == "video" else "Move sound", "video_offset", "sounds", "cues")
+            one = doc.project.piece(d["clip"])
+            doc.begin("Move clip", *CLIPS)
             _, a, b = self.clips()[d["clip"]]
             d["moved"], d["long"] = True, b - a
             d["pps"], d["left"] = self.pps, self.left
-            others = [(x, y) for k, (_, x, y) in self.clips().items() if k != d["clip"]]
+            mine = {x.id for x in edit.group(doc.project, d["clip"])}
+            others = [(x, y) for k, (_, x, y) in self.clips().items() if k not in mine]
+            d["row"] = [(x.offset, x.stop) for x in doc.project.tracks()[one.track] if x is not one]
+            d["place"] = sum(x < a for x, _ in d["row"])
             d["stops"] = [(0.0, 0.0), *((x, 0.0) for x, _ in others), (self.t, 0.0), (self.t, d["long"])]
-        at = d["at"] + (pos.x() - d["x"]) / self.pps
+        # Dragged past the middle of a neighbour, a piece changes places instead of sliding.
+        place = sum((x + y) / 2 < self.time(pos.x()) for x, y in d["row"])
         self._snap_at = None
+        self._drop = None if place == d["place"] else d["row"][place][0] if place < d["place"] else d["row"][place - 1][1]
+        if self._drop is not None:
+            self.update()
+            return
+        at = d["at"] + (pos.x() - d["x"]) / self.pps
         if self.snap:       # stops are (moment, how far into this clip it should land)
             moment, inner = min(d["stops"], key=lambda s: abs(at + s[1] - s[0]))
             if abs(at + inner - moment) * self.pps <= SNAP:
                 at, self._snap_at = moment - inner, moment
-        doc.place_clip(d["clip"], doc.clip_limits(d["clip"], at))
+        to = doc.clip_limits(d["clip"], at)
+        d["blocked"] = abs(to - at) > 0.02
+        doc.place_clip(d["clip"], to)
         doc.live("sounds")
         doc.live()
 
     def mouseMoveEvent(self, e):
         pos, d = e.position(), self._drag
-        if d and d["kind"] == "clip":
-            self._drag_clip(pos)
+        if d and d["kind"] in ("clip", "edge"):
+            self._drag_clip(pos) if d["kind"] == "clip" else self._drag_edge(pos)
+            return
+        if d is None and self.edge_at(pos)[0]:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+            self.setToolTip("Drag to trim. Drag outwards to bring back what was trimmed. "
+                            + ("What follows moves along." if self.doc.ripple else "Hold Alt to move what follows along."))
+            return
+        if d is None and self.gap_at(pos):
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.setToolTip("Nothing here, so the saved video is black. Right-click to close the gap.")
             return
         if d is None and self.clip_at(pos):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
-            self.setToolTip("Drag to move this clip in time, or click to go here.\n"
+            self.setToolTip("Drag to move this clip in time or past its neighbours, or click to go here.\n"
                             "Double-click to type an exact time. Right-click for more.")
             return
         if d is None:
@@ -480,6 +583,7 @@ class TimelineView(QWidget):
                             "move": Qt.CursorShape.OpenHandCursor,
                             "word": Qt.CursorShape.PointingHandCursor}.get(kind, Qt.CursorShape.ArrowCursor))
             self.setToolTip(f"{clock(cue.start)} to {clock(cue.end)}\nDrag to move, or drag an end to change its length. "
+                            + ("The rest moves along. " if self.doc.ripple else "Hold Alt to move the rest along. ") +
                             "Double-click to correct the words." if cue else
                             "Click or drag to move through the video. Ctrl and the wheel zooms." if pos.y() < RULER else "")
             return
@@ -498,6 +602,9 @@ class TimelineView(QWidget):
         if cue is None:
             return
         start, end = d["was"][cue.id]
+        if d["ripple"]:
+            self._drag_all(d, t, start, end)
+            return
         if d["kind"] == "move":
             dt = t - d["at"]
             a, b = self._snapped(start + dt, d["group"]), None
@@ -522,6 +629,48 @@ class TimelineView(QWidget):
             self._drag_word(cue, d, t)
         self.doc.live()
 
+    def _drag_all(self, d: dict, t: float, start: float, end: float):
+        """Move or resize a caption or word and take the rest along."""
+        kind, limit, by = d["kind"], self.duration, t - d["at"]
+        self._snap_at = None
+        if kind in ("start", "end", "move"):
+            edge = end if kind == "end" else start
+            goes = {k for k, (a, b) in d["was"].items() if (b <= start + 1e-3 if kind == "start" else a >= edge - 1e-3)}
+            t = self._snapped(edge + by, goes | d["group"])
+        if kind == "move":
+            self.doc.retry(lambda p: edit.push_move(p, d["group"], t - start, limit))
+        elif kind in ("start", "end"):
+            self.doc.retry(lambda p: edit.push_end(p, d["cue"], kind, t, limit))
+        else:
+            self.doc.retry(lambda p: edit.push_word(p, d["cue"], d["word"], kind[5:], t, limit))
+        last = max((c.end for c in self.doc.project.cues), default=0.0)
+        d["full"] = kind != "start" and last > limit - 1e-3 and by > 0
+
+    def _drag_edge(self, pos: QPointF):
+        d, doc = self._drag, self.doc
+        if not d["moved"]:
+            if abs(pos.x() - d["x"]) < 3:
+                return
+            doc.begin("Trim clip", *CLIPS)
+            d["moved"] = True
+            d["stops"] = [self.t, *(t for k, (_, a, b) in self.clips().items() if k != d["clip"] for t in (a, b)),
+                          *(m for m in doc.marks if m is not None)]
+        to = d["at"] + (pos.x() - d["x"]) / self.pps
+        self._snap_at = None
+        if self.snap and d["stops"]:
+            best = min(d["stops"], key=lambda s: abs(s - to))
+            if abs(best - to) * self.pps <= SNAP:
+                to = self._snap_at = best
+
+        def change(p):
+            if d["ripple"]:
+                return edit.stretch(p, d["clip"], d["side"], to, doc.file_length)
+            ids, lo, hi = edit.edge_limits(p, d["clip"], d["side"], doc.file_length)
+            there = min(hi, max(lo, to))
+            edit.move_edge(p, ids, d["side"], there)
+            return there
+        d["now"] = doc.retry(change)
+
     @staticmethod
     def _drag_word(cue: Cue, d: dict, t: float):
         i, words = d["word"], cue.words
@@ -543,22 +692,50 @@ class TimelineView(QWidget):
 
     def mouseReleaseEvent(self, _):
         d, self._drag, self._snap_at = self._drag, None, None
-        if d and d["kind"] == "clip":
+        drop, self._drop = self._drop, None
+        if d and d["kind"] == "edge":
             if d["moved"]:
+                gaps = self._black()
+                self.doc.commit()
+                self._after_trim(d, gaps)
+            else:
+                self.seek.emit(min(self.duration, max(0.0, self.time(d["x"]))))
+        elif d and d["kind"] == "clip":
+            if d["moved"] and drop is not None:
+                self.doc.cancel()
+                self.doc.reorder_clip(d["clip"], drop)
+            elif d["moved"]:
                 self.doc.commit()
                 by = self.doc.clip_offset(d["clip"]) - d["at"]
-                what = "Picture" if d["clip"] == "video" else "Sound"
-                self.doc.notice.emit(f"{what} moved {abs(by):.2f} s {'later' if by > 0 else 'earlier'}.")
+                what = "Picture" if self.doc.project.piece(d["clip"]).track == "video" else "Sound"
+                if abs(by) > 5e-4:
+                    self.doc.notice.emit(f"{what} moved {abs(by):.2f} s {'later' if by > 0 else 'earlier'}.")
+                elif d["blocked"]:
+                    self.doc.notice.emit("The clip next to it is in the way. Drag further to swap their places.")
             else:
                 self.seek.emit(min(self.duration, max(0.0, self.time(d["x"]))))
         elif d and d.get("moved"):
             self.doc.project.sort()
             self.doc.commit()
+            if d.get("full"):
+                self.doc.notice.emit("The last caption has reached the end of the video, so the captions cannot move further.")
         elif d and d["kind"] in ("move", "start", "end"):
             cue = self.doc.project.cue(d["cue"])
             if cue and not cue.start <= self.t < cue.end:
                 self.seek.emit(cue.start + 0.001)
         self.redraw()
+
+    def _black(self) -> float:
+        shots = self.doc.project.shots
+        return sum(max(0.0, y.offset - x.stop) for x, y in zip(shots, shots[1:]))
+
+    def _after_trim(self, d: dict, black: float):
+        by = abs(d["now"] - d["at"])
+        if by < 5e-4:
+            self.doc.notice.emit("There is nothing more of this file to show." if not d["ripple"] or d["side"] == "end"
+                                 else "This is where the file begins.")
+        elif not d["ripple"] and black > 1e-3 and self.doc.project.piece(d["clip"]).track == "video":
+            self.doc.notice.emit("This leaves a black gap. Right-click it to close it, or turn on Move the rest along.")
 
     def mouseDoubleClickEvent(self, e):
         _, cue, _ = self._hit(e.position())
@@ -572,7 +749,9 @@ class TimelineView(QWidget):
         _, cue, _ = self._hit(pos)
         if clip := self.clip_at(pos):
             self.doc.select_clip(clip)
-            self.menu_requested.emit("video" if clip == "video" else "sound", clip, e.globalPos())
+            self.menu_requested.emit("video" if self.doc.project.piece(clip).track == "video" else "sound", clip, e.globalPos())
+        elif gap := self.gap_at(pos):
+            self.menu_requested.emit("gap", f"{gap[0]} {gap[1]}", e.globalPos())
         elif cue:
             if cue.id not in self.doc.selection:
                 self.doc.select([cue.id])
@@ -608,6 +787,10 @@ class Timeline(QWidget):
         col.addWidget(self.view, 1)
         row = QHBoxLayout()
         row.setContentsMargins(HEAD, 2, 10, 3)
+        self.tools = QHBoxLayout()          # filled in by the window
+        self.tools.setSpacing(2)
+        row.addLayout(self.tools)
+        row.addSpacing(8)
         row.addWidget(self.bar, 1)
         row.addSpacing(10)
         row.addWidget(tool("fit", "Show the whole song", self.view.fit, size=16))

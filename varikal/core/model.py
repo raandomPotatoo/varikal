@@ -226,20 +226,66 @@ class AudioFx:
         ])
 
 
-@dataclass
-class Sound:
-    """One sound clip: the video's own, a recording, or a file that was added."""
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
 
-    path: str = ""               # empty means the sound inside the project's video
-    offset: float = 0.0          # where the clip begins on the project's clock
+
+@dataclass
+class Piece:
+    """A stretch of a file, placed on the project's clock. Cutting only changes these numbers, never the file."""
+
+    path: str = ""               # empty means the project's own video
+    offset: float = 0.0          # where the piece begins on the project's clock
+    begin: float = 0.0           # the part of the file that is used, in the file's own seconds
+    end: float = 0.0             # 0 means up to the end of the file, until ``settle`` fills it in
+    fade_in: float = 0.0
+    fade_out: float = 0.0
+    link: str = ""               # pieces with the same link are cut and moved together
+    id: str = field(default_factory=new_id)
+
+    @property
+    def long(self) -> float:
+        return max(0.0, self.end - self.begin)
+
+    @property
+    def stop(self) -> float:
+        return self.offset + self.long
+
+    def level(self, t: float) -> float:
+        """How far a fade has come at ``t``: 0 is gone, 1 is fully there."""
+        up = (t - self.offset) / self.fade_in if self.fade_in else 1.0
+        down = (self.stop - t) / self.fade_out if self.fade_out else 1.0
+        return max(0.0, min(1.0, up, down))
+
+    @classmethod
+    def from_dict(cls, d: dict):
+        return cls(**_known(cls, d))
+
+
+@dataclass
+class Shot(Piece):
+    """A piece of picture. Shots never overlap; between them the video is black."""
+
+    track = "video"
+
+
+@dataclass
+class Sound(Piece):
+    """A piece of sound: the video's own, a recording, or a file that was added."""
+
     gain: float = 0.0            # dB
     muted: bool = False
     name: str = "Original"
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    lane: str = ""               # pieces cut from one sound stay in its lane
 
-    @classmethod
-    def from_dict(cls, d: dict) -> "Sound":
-        return cls(**_known(cls, d))
+    @property
+    def track(self) -> str:
+        return self.lane or self.id
+
+    @property
+    def extra(self) -> bool:
+        """Added to the project, rather than belonging to the picture."""
+        return self.track != "original"
 
 
 def _straight() -> dict[str, list[list[float]]]:
@@ -311,8 +357,9 @@ class Project:
     fx: AudioFx = field(default_factory=AudioFx)
     grade: Grade = field(default_factory=Grade)
     frame: Frame = field(default_factory=Frame)
-    video_offset: float = 0.0    # where the picture begins on the project's clock
-    sounds: list[Sound] = field(default_factory=lambda: [Sound(id="original")])
+    shots: list[Shot] = field(default_factory=lambda: [Shot(id="video", link="first")])
+    sounds: list[Sound] = field(default_factory=lambda: [Sound(id="original", link="first")])
+    linked: bool = False         # moving a piece takes the pieces it is linked to along
     path: str = ""    # where the project itself is saved; not stored inside it
 
     def sort(self) -> None:
@@ -325,10 +372,26 @@ class Project:
         return [c for c in self.cues if c.start <= t < c.end]
 
     # --- clips -----------------------------------------------------------
+    def pieces(self) -> list[Piece]:
+        return [*self.shots, *self.sounds]
+
+    def piece(self, piece_id: str) -> Piece | None:
+        return next((x for x in self.pieces() if x.id == piece_id), None)
+
+    def tracks(self) -> dict[str, list[Piece]]:
+        """Pieces by track: the picture first, then one entry per sound lane."""
+        out: dict[str, list[Piece]] = {"video": list(self.shots)} if self.shots else {}
+        for s in self.sounds:
+            out.setdefault(s.track, []).append(s)
+        return out
+
+    def shot_at(self, t: float) -> Shot | None:
+        return next((s for s in self.shots if s.offset - 1e-3 <= t < s.stop - 1e-3), None)
+
     def sound(self, sound_id: str) -> Sound | None:
         return next((s for s in self.sounds if s.id == sound_id), None)
 
-    def file_of(self, s: Sound) -> str:
+    def file_of(self, s: Piece) -> str:
         return s.path or self.video
 
     def heard(self) -> list[Sound]:
@@ -338,21 +401,35 @@ class Project:
         """The sound the lyrics belong to: the first one that can be heard."""
         return next(iter(self.heard()), None) or next(iter(self.sounds), None)
 
+    def sung_track(self) -> str:
+        s = self.sung()
+        return s.track if s else ""
+
+    def zero(self, track: str) -> float:
+        """Where a track begins on the project's clock."""
+        return min((x.offset for x in self.tracks().get(track, [])), default=0.0)
+
     def length(self, info) -> float:
         """How long the timeline is: to the end of the picture, or of the sound when there is none."""
         if info is None:
             return 0.0
-        start = self.video_offset if info.has_video else next((s.offset for s in self.sounds if not s.path), 0.0)
-        return max(0.0, start + info.duration)
+        if info.has_video:
+            return max((s.stop for s in self.shots), default=0.0)
+        own = [s for s in self.sounds if not s.extra] or self.sounds
+        return max((s.stop for s in own), default=0.0)
 
     def saved_range(self, info) -> tuple[float, float]:
-        """The part of the timeline that has a picture, which is what gets saved."""
-        return max(0.0, self.video_offset), self.length(info)
+        """From the first picture to the last, which is what gets saved."""
+        return max(0.0, min((s.offset for s in self.shots), default=0.0)), self.length(info)
 
     def sound_is_original(self) -> bool:
-        """True when what is heard is exactly the video's own sound, still in step with it."""
+        """True when what is heard is exactly the video's own sound, still in step with an uncut picture."""
         on = self.heard()
-        return len(on) == 1 and not on[0].path and not on[0].gain and abs(on[0].offset - self.video_offset) < 5e-4
+        if len(on) != 1 or len(self.shots) != 1:
+            return False
+        a, v = on[0], self.shots[0]
+        return not (a.path or a.gain or a.fade_in or a.fade_out) and all(
+            abs(x - y) < 5e-4 for x, y in ((a.offset - a.begin, v.offset - v.begin), (a.begin, v.begin), (a.end, v.end)))
 
     # --- storage ---------------------------------------------------------
     @property
@@ -363,9 +440,9 @@ class Project:
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("path")
-        d["format"] = 2
+        d["format"] = 3
         here = Path(self.path).parent if self.path else None
-        for s in d["sounds"]:       # recordings live beside the project, so remember them by name
+        for s in d["shots"] + d["sounds"]:       # recordings live beside the project, so remember them by name
             if s["path"] and here and Path(s["path"]).parent == here:
                 s["path"] = Path(s["path"]).name
         if self.path and self.video:
@@ -396,8 +473,17 @@ class Project:
             moved = (path.parent / rel).resolve()  # project folder was moved as a whole
             if moved.exists():
                 video = str(moved)
-        sounds = [Sound.from_dict(s) for s in d.get("sounds", [])] or [Sound(id="original")]
-        for s in sounds:
+        if d.get("format", 1) < 3:              # before cutting: one picture and whole sounds
+            old = {"id": "video", "link": "first", "offset": float(d.get("video_offset", 0.0))}
+            sounds = [Sound.from_dict(s) for s in d.get("sounds", [])] or [Sound(id="original")]
+            for s in sounds:
+                if not s.path:
+                    s.id, s.link = "original", "first"
+            shots = [Shot.from_dict(old)]
+        else:
+            shots = [Shot.from_dict(s) for s in d.get("shots", [])]
+            sounds = [Sound.from_dict(s) for s in d.get("sounds", [])]
+        for s in [*shots, *sounds]:
             if s.path and not Path(s.path).is_absolute():
                 s.path = str(path.parent / s.path)
         return cls(
@@ -405,7 +491,8 @@ class Project:
             sounds=sounds,
             grade=Grade.from_dict(d.get("grade", {})),
             frame=Frame.from_dict(d.get("frame", {})),
-            video_offset=float(d.get("video_offset", 0.0)),
+            shots=shots,
+            linked=bool(d.get("linked", False)),
             language=d.get("language", "ml"),
             lyrics=d.get("lyrics", ""),
             cues=[Cue.from_dict(c) for c in d.get("cues", [])],

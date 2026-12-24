@@ -25,6 +25,7 @@ from ..core.model import Project
 from ..render.captions import CaptionPainter, frame_state
 from . import audio, effects, grade, loudness, mix
 from .ffmpeg import ffmpeg_path, popen_flags, run
+from .pieces import info_of, settle
 from .probe import MediaInfo, probe
 
 QUALITIES = {
@@ -153,10 +154,13 @@ def _plain(pix_fmt: str) -> str:
 
 def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, cancelled=lambda: False) -> str:
     info = probe(project.video)
+    settle(project, info)
     if not info.has_video:
         raise ExportError("This project has only audio, so there is no video to add captions to.")
     out = Path(opts.output)
-    if out.resolve() == Path(project.video).resolve():
+    if not project.shots:
+        raise ExportError("There is no picture left in this project.")
+    if out.resolve() in {Path(project.file_of(x)).resolve() for x in project.pieces()} | {Path(project.video).resolve()}:
         raise ExportError("Choose another name. Saving over the original video would destroy it.")
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -166,8 +170,12 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
     end = min(hi, max(start, opts.end if opts.end is not None else hi))
     if end - start < 0.1:
         raise ExportError("There is no picture in the part you chose to save.")
-    into = start - project.video_offset      # how far into the video the saved part begins
-    cut = into > 5e-4 or hi - end > 5e-4
+    # An uncut video keeps its own frame times. Several shots are put on one even clock and joined.
+    one = project.shots[0] if len(project.shots) == 1 else None
+    if one and (one.fade_in or one.fade_out or one.path):
+        one = None
+    into = start - one.offset + one.begin if one else 0.0       # how far into the video the saved part begins
+    cut = one is None or into > 5e-4 or info.duration - (into + end - start) > 5e-4
     fps = min(120.0, info.fps) * rate
     painter = CaptionPainter()
     ox, oy, ow, oh = caption_area(project, painter, w, h)
@@ -175,7 +183,11 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
 
     sound_part, shade_part = out.with_name(out.stem + ".part.wav"), out.with_name(out.stem + ".part.png")
     with tempfile.TemporaryDirectory(prefix="varikal-") as tmp, _removed_after(sound_part, shade_part):
-        inputs = [*(["-ss", f"{into:.6f}", "-t", f"{end - start:.6f}"] if cut else []), "-i", project.video]
+        if one:
+            inputs, chain = [*(["-ss", f"{into:.6f}", "-t", f"{end - start:.6f}"] if cut else []), "-i", project.video], []
+        else:
+            inputs, chain = _joined(project, info, start, end, (w, h))
+        n_video = inputs.count("-i")
         # Untouched sound is passed through; anything else is mixed and rendered here.
         audible = [s for s in project.heard() if s.path or info.has_audio]
         changed_sound = bool(audible) and (cut or opts.loudness is not None or not project.fx.is_neutral()
@@ -190,7 +202,7 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
                 sound = loudness.bring_to(sound, opts.loudness)
             sf.write(wav, sound.T, audio.RATE, subtype="FLOAT")
             inputs += ["-i", wav]
-        strip = 2 if changed_sound else 1
+        strip = n_video + bool(changed_sound)
         g = project.grade
         shade = g.vignette if g.enabled else 0
         if shade:                               # goes in after the caption strip
@@ -200,14 +212,14 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
         colour = f"color_matrix={info.matrix}"
         levels = "pc" if info.full_range else "tv"
         look = [f"setpts=PTS/{rate:.9f}"] if rate != 1 else []
-        shape = grade.frame_filters(project.frame, info.width, info.height)
+        shape = grade.frame_filters(project.frame, info.width, info.height) if one else ""
         if shape:
             look.append(shape)
         if steps := grade.filters(g):           # worked out in 10-bit RGB, then back to the video's own format
             look += [f"scale=in_{colour}:in_range={levels},format=gbrp10le", *steps,
                      f"scale=out_{colour}:out_range={levels}:flags=accurate_rnd,format={_plain(info.pix_fmt)}"]
-        chain = [
-            f"[0:v:0]{','.join(look) or 'null'}[{'graded' if shade else 'base'}]",
+        chain += [
+            f"[{'0:v:0' if one else 'joined'}]{','.join(look) or 'null'}[{'graded' if shade else 'base'}]",
             *([f"[{strip + 1}:v]scale=out_{colour}:out_range={levels},format={strip_fmt}[edges]",
                f"[graded][edges]overlay=format={over_fmt}[base]"] if shade else []),
             f"[{strip}:v]settb=1/90000,setpts=PTS-{0.25 / fps:.9f}/TB,"
@@ -230,7 +242,7 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
         sound = []
         if changed_sound:
             codec = ["-c:a", "alac"] if opts.quality == "lossless" else ["-c:a", "aac", "-b:a", "384k" if opts.quality == "youtube" else "320k"]
-            sound = ["-map", "1:a:0", *codec]
+            sound = ["-map", f"{n_video}:a:0", *codec]
         elif audible:
             # Untouched sound is copied bit for bit when the container allows it.
             fits = info.audio_codec in {"aac", "mp3", "alac", "ac3", "eac3"} or out.suffix.lower() == ".mkv"
@@ -243,6 +255,8 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
                "-filter_complex", ";".join(chain), "-map", final, *sound,
                *video_args(info, opts, enc_fmt), "-fps_mode:v", "passthrough", "-map_metadata", "0",
                "-movflags", "+faststart", str(part)]
+        if os.name == "nt" and sum(len(x) + 3 for x in cmd) > 32_000:       # the longest command Windows accepts
+            raise ExportError("There are too many pieces to save at once. Save the video in two parts.")
         log = open(os.path.join(tmp, "log.txt"), "w+", encoding="utf-8", errors="replace")
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=log, **popen_flags())
         try:
@@ -277,6 +291,57 @@ def export(project: Project, opts: ExportOptions, progress=lambda f, m: None, ca
             part.unlink(missing_ok=True)
     progress(1.0, "Saved")
     return str(out)
+
+
+def _joined(p: Project, info: MediaInfo, start: float, end: float, canvas: tuple[int, int]) -> tuple[list[str], list[str]]:
+    """Inputs and filters that turn the shots between ``start`` and ``end`` into one stream, ``[joined]``.
+
+    Every shot becomes an exact number of frames, so picture and sound cannot
+    drift apart however many cuts there are.
+    """
+    fps, fmt, (w, h) = min(120.0, info.fps), _plain(info.pix_fmt), canvas
+    ours = f"color_matrix={info.matrix}", f"range={'pc' if info.full_range else 'tv'}"
+    frame = lambda t: round((t - start) * fps)
+    inputs, chain, names, done = [], [], [], 0
+
+    def add(text: str):
+        names.append(f"[s{len(names)}]")
+        chain.append(text + names[-1])
+
+    def black(n: int):
+        add(f"color=c=black:s={w}x{h}:r={fps:.6f},trim=end_frame={n},format={fmt},setsar=1")
+
+    for s in p.shots:
+        a, b = max(s.offset, start), min(s.stop, end)
+        n = frame(b) - max(done, frame(a))
+        if b <= a or n < 1:
+            continue
+        if frame(a) > done:
+            black(frame(a) - done)
+        src = info_of(p.file_of(s))
+        k = inputs.count("-i")
+        inputs += ["-ss", f"{s.begin + a - s.offset:.6f}", "-t", f"{b - a + 0.5:.6f}", "-i", p.file_of(s)]
+        steps = [f"setpts=PTS-STARTPTS,fps={fps:.6f}:start_time=0", "tpad=stop=-1:stop_mode=clone", f"trim=end_frame={n}"]
+        if shape := grade.frame_filters(p.frame, src.width, src.height, canvas):
+            steps.append(shape)
+        if (src.matrix, src.full_range, _plain(src.pix_fmt)) != (info.matrix, info.full_range, fmt):
+            theirs = f"in_color_matrix={src.matrix}:in_range={'pc' if src.full_range else 'tv'}"
+            steps.append(f"scale={theirs}:out_{ours[0]}:out_{ours[1]}:flags=accurate_rnd,format={fmt}")
+        if s.fade_in and s.fade_in > a - s.offset:
+            steps.append(f"fade=t=in:st={s.offset - a:.6f}:d={s.fade_in:.6f}")
+        if s.fade_out and b > s.stop - s.fade_out:
+            steps.append(f"fade=t=out:st={s.stop - s.fade_out - a:.6f}:d={s.fade_out:.6f}")
+        steps.append("setsar=1")
+        text = ",".join(steps)
+        # frame_filters names its own streams; they must differ from shot to shot.
+        for name in ("wide", "fit", "soft", "sharp"):
+            text = text.replace(f"[{name}]", f"[{name}{k}]")
+        add(f"[{k}:v:0]{text}")
+        done = frame(b)
+    if frame(end) > done:
+        black(frame(end) - done)
+    chain.append(f"{''.join(names)}concat=n={len(names)}:v=1:a=0[joined]")
+    return inputs, chain
 
 
 def _strips(project, painter, total, fps, rate, w, h, area, start=0.0):

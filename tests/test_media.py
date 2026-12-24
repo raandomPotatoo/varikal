@@ -215,11 +215,16 @@ def tone_at(path, secs=(0.0, None)):
 
 def test_mix_places_and_scales():
     from varikal.media.mix import mix
+    from varikal.core.model import Sound
     one = np.ones((2, 48000), np.float32)
-    out = mix([(one, 0.5, 0.0), (one, -0.25, -6.0206)], 2.0)
+    snd = lambda at, gain, **k: Sound(path="a", offset=at, gain=gain, end=1.0, **k)
+    go = lambda pieces, long: mix(pieces, {"a": one}, long, lambda s: s.path)
+    out = go([snd(0.5, 0.0), snd(-0.25, -6.0206)], 2.0)
     assert out.shape == (2, 96000)
     assert out[0, [0, 30000, 40000, 71999, 72001]] == pytest.approx([0.5, 1.5, 1.0, 1.0, 0.0], abs=1e-3)
-    assert mix([(one, 0.0, 0.0)], 1.0) is one
+    assert go([snd(0.0, 0.0)], 1.0) is one
+    out = go([snd(0.0, 0.0, fade_in=0.5)], 1.0)
+    assert out[0, [0, 12000, 24000, 47999]] == pytest.approx([0, 0.5, 1, 1], abs=1e-3)
 
 
 def test_matching_two_recordings():
@@ -247,7 +252,7 @@ def test_moved_sound_is_saved_where_it_was_put(app, make_video, tmp_path):
     out = export(p, ExportOptions(str(tmp_path / "o.mp4"), "instagram"))
     assert np.argmax(np.abs(tone_at(out)) > 0.2) / 48000 == pytest.approx(1.5, abs=0.003)
     # Sliding the picture a second later leaves out the part with no picture.
-    p.video_offset = 0.75
+    p.shots[0].offset = 0.75
     out = export(p, ExportOptions(str(tmp_path / "o2.mp4"), "instagram"))
     assert np.argmax(np.abs(tone_at(out)) > 0.2) / 48000 == pytest.approx(0.75, abs=0.003)
     assert probe(out).duration == pytest.approx(3.0, abs=0.08)
@@ -370,3 +375,130 @@ def test_preventing_clipping_does_not_change_the_level():
     assert np.abs(out[:, 9600:]).max() == pytest.approx(0.1, rel=0.03)
     loud = effects.render(quiet * 8, AudioFx(gain=12))
     assert 0.8 < np.abs(loud[:, 9600:]).max() <= 0.95
+
+
+def counter(make_video, tmp_path, name="count.mp4", size="320x180", secs=6, hz=200, extra=()):
+    """A video whose brightness says which second it is, with a pitch that does the same."""
+    import subprocess
+
+    from varikal.media.ffmpeg import ffmpeg_path
+    out = tmp_path / name
+    subprocess.run([ffmpeg_path(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s={size}:r=30:d={secs}",
+                    "-f", "lavfi", "-i", f"aevalsrc='0.5*sin(2*PI*({hz}*t+{hz}*(floor(t)*(t-floor(t))+floor(t)*(floor(t)-1)/2)))':s=48000:d={secs}",
+                    "-vf", "geq=lum='40+30*floor(T)':cb=128:cr=128", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
+                    "-shortest", *extra, str(out)], check=True)
+    return out
+
+
+def seen(path, t):
+    from varikal.media.video import FrameReader
+    info = probe(path)
+    r = FrameReader(info, 640)
+    y = r.frame_at(t).to_ndarray(format="gray")
+    r.close()
+    return float(np.median(y))
+
+
+def pitch(path, t):
+    x = tone_at(path)
+    part = x[round((t - 0.1) * 48000):round((t + 0.1) * 48000)]
+    return np.argmax(np.abs(np.fft.rfft(part * np.hanning(len(part)), 48000 * 2))) / 2
+
+
+def second(path, t, hz=200):
+    """Which second of the counter is seen and heard at ``t``."""
+    lum = seen(path, t)
+    return round((lum * 219 / 255 + 16 - 40) / 30) if lum > 20 else None, round(pitch(path, t) / hz) - 1
+
+
+@pytest.mark.parametrize("quality", ["lossless", "instagram"])
+def test_cut_video_is_saved_as_edited(app, make_video, tmp_path, quality):
+    from varikal.core import edit
+    from varikal.media.pieces import settle
+    src = counter(make_video, tmp_path)
+    p = Project(video=str(src))
+    settle(p)
+    assert second(src, 2.5) == (2, 2)
+    edit.cut(p, 2.0)
+    edit.cut(p, 4.0)
+    edit.delete(p, p.shots[1].id)                       # 0 1 4 5
+    edit.reorder(p, p.shots[1].id, 0.0)                 # 4 5 0 1
+    out = export(p, ExportOptions(str(tmp_path / "o.mp4"), quality))
+    assert [second(out, t + 0.5) for t in range(4)] == [(4, 4), (5, 5), (0, 0), (1, 1)]
+    assert probe(out).duration == pytest.approx(4.0, abs=0.05)
+    # Exactly at the seam: the last frame before it and the first after.
+    assert round((seen(out, 1.98) * 219 / 255 - 24) / 30) == 5 and round((seen(out, 2.0) * 219 / 255 - 24) / 30) == 0
+
+
+def test_joined_videos_of_another_shape_gap_and_fade(app, make_video, tmp_path):
+    from varikal.core import edit
+    from varikal.core.model import Shot, Sound
+    from varikal.media.pieces import settle
+    a = counter(make_video, tmp_path)
+    b = counter(make_video, tmp_path, "tall.mp4", "180x320", 3, extra=("-r", "25"))
+    p = Project(video=str(a))
+    settle(p)
+    edit.insert(p, [Shot(path=str(b)), Sound(path=str(b), lane="original")])
+    settle(p)
+    p.shots[1].offset += 1.0                            # one second of black at 6..7
+    p.sounds[1].offset += 1.0
+    p.shots[1].fade_out = p.sounds[1].fade_out = 1.0
+    out = export(p, ExportOptions(str(tmp_path / "o.mp4"), "instagram"))
+    info = probe(out)
+    assert (info.width, info.height) == (320, 180) and info.duration == pytest.approx(10.0, abs=0.08)
+    assert second(out, 5.5) == (5, 5) and second(out, 6.5)[0] is None and second(out, 7.5) == (0, 0) and second(out, 8.5) == (1, 1)
+    assert seen(out, 9.95) < seen(out, 9.1) / 2
+    x = tone_at(out)
+    assert np.abs(x[round(6.2 * 48000):round(6.8 * 48000)]).max() < 0.01
+    assert np.abs(x[round(9.9 * 48000):round(9.98 * 48000)]).max() < 0.15
+
+
+def test_many_cuts_do_not_drift(app, make_video, tmp_path):
+    """Thirty cuts at odd times, in a video with an awkward frame rate."""
+    from varikal.core import edit
+    from varikal.media.pieces import settle
+    src = counter(make_video, tmp_path, extra=("-r", "30000/1001"))
+    p = Project(video=str(src))
+    settle(p)
+    for k in range(30):
+        edit.cut(p, 0.13 + k * 0.191)
+    assert len(p.shots) == 31
+    for x in [*p.shots[1::3]]:
+        edit.delete(p, x.id)
+    want = p.length(probe(src))
+    out = export(p, ExportOptions(str(tmp_path / "o.mp4"), "instagram"))
+    assert probe(out).duration == pytest.approx(want, abs=0.05)
+    for t in np.linspace(0.3, want - 0.3, 14):
+        shot = p.shot_at(t)
+        at = shot.begin + t - shot.offset
+        if min(at % 1, 1 - at % 1) > 0.05:
+            assert round((seen(out, t) * 219 / 255 - 24) / 30) == int(at), t
+
+
+def test_splitting_alone_leaves_the_sound_untouched(app, make_video):
+    from varikal.core import edit
+    from varikal.media.mix import project_sound
+    from varikal.media.pieces import settle
+    p = project(make_video())
+    settle(p)
+    before = project_sound(p, probe(p.video)).copy()
+    edit.cut(p, 1.0)
+    edit.cut(p, 2.0)
+    after = project_sound(p, probe(p.video))
+    n = min(before.shape[1], after.shape[1])
+    assert np.abs(before[:, :n] - after[:, :n]).max() < 1e-6
+
+
+def test_listening_to_a_cut_song_uses_what_is_left(app, make_video, tmp_path):
+    from varikal.core import edit
+    from varikal.media.mix import sung_file
+    from varikal.media.pieces import settle
+    p = project(make_video())
+    p.path = str(tmp_path / "p.varikal")
+    settle(p)
+    assert sung_file(p) == (p.video, 0.0)
+    edit.cut(p, 1.0)
+    edit.cut(p, 2.0)
+    edit.delete(p, p.shots[1].id)
+    path, offset = sung_file(p)
+    assert offset == 0.0 and probe(path).duration == pytest.approx(p.sounds[-1].stop, abs=0.01)

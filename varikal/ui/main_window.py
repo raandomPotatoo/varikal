@@ -21,7 +21,8 @@ from ..jobs.runner import Job
 from ..media import audio
 from ..media.grade import PRESETS as LOOKS
 from ..media.grade import Grader
-from ..media.mix import mix
+from ..media.mix import mix, sung_file
+from ..media.pieces import info_of
 from ..media.player import Player
 from ..media.probe import AUDIO_TYPES, VIDEO_TYPES, MediaError, MediaInfo, probe
 from ..media.video import FrameReader, PreviewReader, ThumbnailMaker, to_qimage
@@ -79,13 +80,14 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.doc = Document(self)
         self.player = Player(self)
         self.reader: PreviewReader | None = None
-        self.thumbs: ThumbnailMaker | None = None
+        self.thumbs: dict[str, ThumbnailMaker] = {}      # one for each file, by path
         self.job: Job | None = None
         self._loaders: list[_AudioLoader] = []
         self._tracks: dict[str, np.ndarray] = {}        # decoded sound of every clip, by path
         self._recorder: RecordDialog | None = None
         self._tour: Tour | None = None
         self._short_time = False
+        self._job_offset = 0.0
         self.actions_: dict[str, QAction] = {}
         self.setWindowTitle(APP_NAME)
         self.resize(1440, 900)
@@ -143,9 +145,26 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("undo", "Undo", "undo", self.doc.undo, K.Undo)
         A("redo", "Redo", "redo", self.doc.redo, [K.Redo, "Ctrl+Shift+Z"])
         A("add", "Add", "add", self.add_cue, "A", "Add a caption at the playhead")
-        A("split", "Split", "split", self.split, "S", "Split the caption at the playhead")
+        A("cut", "Cut", "cut", self.cut, "C", "Cut the video and its sound at the playhead")
+        A("trim_start", "Trim start to playhead", "trim_start", lambda: self._trim("start"), "Q", "Remove what comes before the playhead in this clip")
+        A("trim_end", "Trim end to playhead", "trim_end", lambda: self._trim("end"), "W", "Remove what comes after the playhead in this clip")
+        A("delete_gap", "Delete and leave a gap", "", lambda: self._delete_clip(False), "Shift+Delete", "Delete the chosen clip and leave its time empty")
+        A("duplicate", "Duplicate", "", self._duplicate, "Ctrl+D", "Play the chosen clip twice, captions included")
+        A("close_gaps", "Close all gaps", "", self.doc.close_gaps, "", "Remove the black stretches between clips")
+        A("add_video", "Add another video…", "film", self.add_video, "Ctrl+Shift+N", "Join another video on at the end")
+        A("insert_video", "Insert a video at the playhead…", "", lambda: self.add_video(True), "", "Put another video in here. The rest moves later")
+        A("mark_in", "Mark start", "mark_in", lambda: self._mark("start"), "I", "Mark where a part begins, to cut it out or keep only it")
+        A("mark_out", "Mark end", "mark_out", lambda: self._mark("end"), "O", "Mark where the part ends")
+        A("cut_out", "Cut out marked part", "cut_out", lambda: self._cut_marked(False), "X", "Remove the marked part and close the gap")
+        A("keep_marked", "Keep only marked part", "", lambda: self._cut_marked(True), "Shift+X", "Remove everything outside the marks")
+        A("clear_marks", "Clear marks", "", lambda: self.doc.mark(None, None), "Ctrl+Shift+X")
+        A("ripple", "Move the rest along", "ripple", self._toggle_ripple, "N",
+          "When you resize or move a caption, word or clip, everything after it moves too.\nHold Alt while dragging to switch this for one drag", checkable=True)
+        A("link", "Link picture and sound", "link", lambda: self.doc.set_linked(self.actions_["link"].isChecked()), "L",
+          "On: a clip and its sound are cut, moved and deleted together.\nOff: move each on its own", checkable=True)
+        A("split", "Split", "split", self.split, "S", "Split the chosen caption or clip at the playhead")
         A("merge", "Join", "merge", self.merge, "M", "Join the selected captions")
-        A("delete", "Delete", "trash", self.delete, [K.Delete, "Backspace"], "Delete the selected captions")
+        A("delete", "Delete", "trash", self.delete, [K.Delete, "Backspace"], "Delete the chosen captions or clip")
         A("text", "Text file", "text", self.open_text_file, "Ctrl+E", "Edit the timed lyrics in your text editor")
         A("setup", "Set up speech tools…", "", self.set_up_speech)
         A("learn", "Teach", "learn", self.open_training, "", "Train on your songs and review learned spellings")
@@ -185,7 +204,10 @@ class MainWindow(FramelessMixin, QMainWindow):
         menus = {
             "File": ["new", "open", None, "save", "save_as", None, "import_lyrics", "export_srt", "export_lrc", "text", None,
                      "export", "youtube", None, "quit"],
-            "Edit": ["undo", "redo", None, "select_all", "add", "split", "merge", "delete"],
+            "Edit": ["undo", "redo", None, "select_all", "add", "split", "merge", "delete", None, "ripple"],
+            "Clip": ["cut", "trim_start", "trim_end", None, "delete", "delete_gap", "duplicate", "close_gaps", None,
+                     "mark_in", "mark_out", "cut_out", "keep_marked", "clear_marks", None, "add_video", "insert_video", None,
+                     "link", "ripple"],
             "Lyrics": ["paste", "align", "transcribe", "tap", None, "learn", "setup"],
             "Sound": ["record", "add_sound", None, "sync", "effects"],
             "Picture": ["colour", "shape", None, "compare", "safe", "still"],
@@ -208,7 +230,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         for k in ["new", "open", "save", None, "undo", "redo", None, "paste", "align", "transcribe", "tap", None,
-                  "add", "split", "merge", "delete", None, "record", "add_sound", "sync", "colour", None, "learn"]:
+                  "cut", "add", "split", "merge", "delete", None, "record", "add_sound", "sync", "colour", None, "learn"]:
             if k is None:
                 bar.addSeparator()
             else:
@@ -262,6 +284,19 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.top.setStretchFactor(1, 1)
         self.top.setSizes([345, 690, 400])
         self.top.setChildrenCollapsible(False)
+
+        for k in ("cut", "trim_start", "trim_end", None, "mark_in", "mark_out", "cut_out", None, "ripple", "link"):
+            if k is None:
+                self.timeline.tools.addSpacing(8)
+                continue
+            b = tool(k, "", size=16)
+            b.setDefaultAction(self.actions_[k])
+            b.setAccessibleName(self.actions_[k].text())
+            self.timeline.tools.addWidget(b)
+            if k == "ripple":
+                self.timeline.ripple_button = b
+        self.actions_["ripple"].setChecked(QSettings().value("ripple", False, bool))
+        self._toggle_ripple()
 
         lower = QWidget()
         col = QVBoxLayout(lower)
@@ -365,6 +400,8 @@ class MainWindow(FramelessMixin, QMainWindow):
         v.clip_opened.connect(lambda _: self.inspector.show_page("Sync"))
         d.history_changed.connect(self._update_actions)
         d.selection_changed.connect(self._update_actions)
+        d.clip_selected.connect(self._update_actions)
+        d.marks_changed.connect(self._update_actions)
         d.selection_changed.connect(self._set_loop)
         d.cues_changed.connect(self._update_actions)
         d.cues_changed.connect(self._set_loop)
@@ -415,8 +452,17 @@ class MainWindow(FramelessMixin, QMainWindow):
         a["undo"].setToolTip(f"Undo {d.undo_label.lower()} (Ctrl+Z)" if d.undo_label else "Undo (Ctrl+Z)")
         for k in ("save", "save_as", "add", "text", "play"):
             a[k].setEnabled(media)
+        clip = d.project.piece(d.clip) is not None
+        for k in ("cut", "trim_start", "trim_end", "mark_in", "mark_out", "ripple", "link"):
+            a[k].setEnabled(media)
+        for k in ("delete_gap", "duplicate"):
+            a[k].setEnabled(clip)
+        for k in ("cut_out", "keep_marked"):
+            a[k].setEnabled(d.marked is not None)
+        a["clear_marks"].setEnabled(d.marks != (None, None))
+        a["link"].setChecked(d.project.linked)
         for k in ("split", "delete"):
-            a[k].setEnabled(n > 0 or bool(d.project.cues_at(self.player.position())))
+            a[k].setEnabled(clip or n > 0 or bool(d.project.cues_at(self.player.position())))
         a["merge"].setEnabled(n > 1)
         for k in ("export_srt", "export_lrc", "tap"):
             a[k].setEnabled(bool(d.project.cues) and not busy)
@@ -426,7 +472,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         picture = media and d.media.has_video
         for k in ("export", "youtube"):
             a[k].setEnabled(picture and not busy)
-        for k in ("still", "compare", "safe"):
+        for k in ("still", "compare", "safe", "add_video", "insert_video", "close_gaps"):
             a[k].setEnabled(picture)
         a["add_sound"].setEnabled(media)
         self.export_button.setEnabled(picture and not busy)
@@ -521,34 +567,44 @@ class MainWindow(FramelessMixin, QMainWindow):
         self._loaded_media(p.video)
 
     def _stop_readers(self):
-        for r in (self.reader, self.thumbs):
+        for r in (self.reader, *self.thumbs.values()):
             if r:
                 r.blockSignals(True)
                 r.stop()
-        self.reader = self.thumbs = None
+        self.reader, self.thumbs = None, {}
 
     def _loaded_media(self, path: str):
         info, v = self.doc.media, self.timeline.view
         v.duration = self.doc.length
-        v.thumbs, v.thumb_count, v.waves, self._tracks = {}, 0, {}, {}
+        v.thumbs, v.thumb_count, v.waves, self._tracks = {}, {}, {}, {}
         self.player.load(None, v.duration, self.doc.project.fx)
         if info and info.has_video:
-            self.reader = PreviewReader(info, parent=self)
+            self.reader = PreviewReader(parent=self)
             self.reader.ready.connect(self.preview.set_image)
             self.reader.failed.connect(lambda why: self.notify(f"Part of the video could not be shown. {why}"))
             self.reader.start()
             self._regrade()
-            v.thumb_count = max(4, min(160, int(info.duration * 1.5)))
-            self.thumbs = ThumbnailMaker(info, v.thumb_count, parent=self)
-            self.thumbs.ready.connect(self._thumb)
-            self.thumbs.start()
+            self._load_thumbs()
         self._load_sounds()
         v.fit()
         self._show_time(0.0)
         self._update_actions()
 
-    def _thumb(self, i: int, img):
-        self.timeline.view.thumbs[i] = img
+    def _load_thumbs(self):
+        """Small pictures for every video file in the timeline that has none yet."""
+        p, v = self.doc.project, self.timeline.view
+        for path in {p.file_of(s) for s in p.shots} - set(self.thumbs):
+            try:
+                info = info_of(path)
+            except MediaError:
+                continue
+            v.thumb_count[path] = max(4, min(160, int(info.duration * 1.5)))
+            maker = self.thumbs[path] = ThumbnailMaker(info, v.thumb_count[path], parent=self)
+            maker.ready.connect(self._thumb)
+            maker.start()
+
+    def _thumb(self, path: str, i: int, img):
+        self.timeline.view.thumbs.setdefault(path, {})[i] = img
         self.timeline.view.redraw()
 
     # --- sound clips --------------------------------------------------------
@@ -576,14 +632,14 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     def _remix(self):
         p = self.doc.project
-        ready = [(self._tracks[p.file_of(s)], s.offset, s.gain) for s in p.heard() if p.file_of(s) in self._tracks]
-        self.player.swap_source(mix(ready, self.doc.length), self.doc.length)
+        self.player.swap_source(mix(p.heard(), self._tracks, self.doc.length, p.file_of), self.doc.length)
         self.inspector.scope_.sound_changed()
 
     def _clips_changed(self):
         """A clip moved. While it is being dragged only the picture follows; the sound is mixed on release."""
         if not self.doc.dragging:
             self._load_sounds()
+            self._load_thumbs()
             self._remix()
             self._update_actions()
             self.lyrics.set_busy(self.job is not None)
@@ -616,7 +672,15 @@ class MainWindow(FramelessMixin, QMainWindow):
     def _regrade(self):
         if self.reader:
             grade = Grade() if self.preview.compare else self.doc.project.grade
-            self.reader.set_grade(grade, max(0.0, self.player.position() - self.doc.project.video_offset))
+            self.reader.set_grade(grade, *(self._source(self.player.position()) or ()))
+
+    def _source(self, t: float) -> tuple[str, float] | None:
+        """The file seen at ``t`` on the timeline, and how far into it."""
+        shot = self.doc.shot_shown(t)
+        if shot is None:
+            return None
+        path = self.doc.project.file_of(shot)
+        return (path, max(0.0, shot.begin + t - shot.offset)) if Path(path).exists() else None
 
     def _compare(self):
         self.preview.compare = self.actions_["compare"].isChecked()
@@ -643,8 +707,10 @@ class MainWindow(FramelessMixin, QMainWindow):
         menu.addAction(a["still"])
         menu.addAction(a["sync"])
         menu.addSeparator()
-        for k in ("add", "split", "delete"):
-            if a[k].isEnabled():
+        for k in ("cut", "add_video", "insert_video", None, "add", "split", "delete"):
+            if k is None:
+                menu.addSeparator()
+            elif a[k].isEnabled():
                 menu.addAction(a[k])
         menu.popup(at)
 
@@ -659,7 +725,24 @@ class MainWindow(FramelessMixin, QMainWindow):
             menu.addAction("Exact times…", lambda: self.inspector.show_page("Timing"))
             for k in ("split", "merge", "delete"):
                 menu.addAction(a[k])
+            menu.addSeparator()
+            menu.addAction(a["ripple"])
+        elif kind == "gap":
+            start, end = map(float, item.split())
+            menu.addAction("Close this gap", lambda: doc.close_gap(start, end))
+            menu.addAction(a["close_gaps"])
+            menu.addAction(a["insert_video"])
         else:
+            x = doc.project.piece(item)
+            for k in ("cut", "trim_start", "trim_end", None, "delete", "delete_gap", "duplicate", None):
+                menu.addSeparator() if k is None else menu.addAction(a[k])
+            for key, text in (("fade_in", "Fade in"), ("fade_out", "Fade out")):
+                one = menu.addAction(text, lambda k=key, t=text, on=not getattr(x, key): doc.set_piece(item, t, **{k: 1.0 if on else 0.0}))
+                one.setCheckable(True)
+                one.setChecked(bool(getattr(x, key)))
+                one.setToolTip("One second. Set another length on the Sync page")
+            for k in ("link", "ripple", None):
+                menu.addSeparator() if k is None else menu.addAction(a[k])
             menu.addAction("Exact start time…", lambda: self.inspector.show_page("Sync"))
             menu.addAction("Start at the playhead", lambda: doc.move_clip(item, self.player.position()))
             menu.addAction("Back to the beginning", lambda: doc.move_clip(item, 0.0))
@@ -668,24 +751,29 @@ class MainWindow(FramelessMixin, QMainWindow):
                 menu.addAction(a["colour"])
                 menu.addAction(a["shape"])
             else:
-                s = doc.project.sound(item)
-                menu.addAction("Turn the sound on" if s.muted else "Silence", lambda: doc.set_sound(item, "Mute sound", muted=not s.muted))
+                menu.addAction("Turn the sound on" if x.muted else "Silence this clip",
+                               lambda: doc.set_piece(item, "Mute sound", muted=not x.muted))
                 menu.addAction(a["effects"])
-                if s.path:
-                    menu.addAction("Remove", lambda: doc.remove_sound(item))
+                if x.extra:
+                    menu.addAction("Remove this whole sound", lambda: doc.remove_sound(x.track))
         menu.popup(at)
 
     def save_still(self):
         """The finished picture at the playhead, full size, captions included. Handy as a thumbnail."""
-        info, p, t = self.doc.media, self.doc.project, self.player.position()
+        p, t = self.doc.project, self.player.position()
         self.player.pause()
+        source = self._source(t)
+        if source is None:
+            self.notify("There is no picture at this moment.")
+            return
         start = str(Path(p.path).parent / f"{Path(p.video).stem} {clock(t)[:-4].replace(':', '.')}.png")
         path, _ = QFileDialog.getSaveFileName(self, "Save picture", start, "Picture (*.png *.jpg)")
         if not path:
             return
         try:
+            info = info_of(source[0])
             reader = FrameReader(info, 1 << 16)
-            picture = to_qimage(reader.frame_at(max(0.0, t - p.video_offset)), info, 1 << 16, Grader(), p.grade)
+            picture = to_qimage(reader.frame_at(source[1]), info, 1 << 16, Grader(), p.grade)
             reader.close()
         except Exception as e:
             self.notify(f"That moment could not be read. {e}")
@@ -696,8 +784,8 @@ class MainWindow(FramelessMixin, QMainWindow):
     # --- playback -----------------------------------------------------------
     def _moved(self, t: float):
         playing = self.player.playing
-        if self.reader and t >= self.doc.project.video_offset - 1e-3:
-            self.reader.request(max(0.0, t - self.doc.project.video_offset))
+        if self.reader and (source := self._source(t)):
+            self.reader.request(*source)
         self.preview.set_time(t)
         self.timeline.view.set_time(t, playing)
         self.lyrics.set_time(t, playing)
@@ -762,7 +850,62 @@ class MainWindow(FramelessMixin, QMainWindow):
             self.player.seek(self.doc.project.cue(new).start + 0.001)
             self.lyrics.edit_cue(new)
 
+    def cut(self):
+        """Cut the video at the playhead, or only an extra sound when that is what is chosen."""
+        one = self.doc.project.piece(self.doc.clip)
+        self.doc.cut(self.player.position(), one.id if one and one.track not in ("video", "original") else "")
+
+    def _here(self) -> str:
+        """The chosen piece, or the picture under the playhead."""
+        p, t = self.doc.project, self.player.position()
+        one = p.piece(self.doc.clip)
+        if one and one.offset <= t <= one.stop:
+            return one.id
+        under = p.shot_at(t) or next((s for s in p.sounds if s.offset <= t < s.stop), None)
+        return under.id if under else ""
+
+    def _trim(self, side: str):
+        t = self.player.position()
+        one = self.doc.project.piece(self._here())
+        if one is None:
+            self.notify("There is no clip here to trim.")
+            return
+        at = one.offset
+        self.doc.trim_clip(one.id, t, side)
+        if side == "start" and one.track == "video":
+            self.player.seek(at)            # what was under the playhead has moved there
+
+    def _delete_clip(self, close: bool = True):
+        self.doc.delete_clip(self.doc.clip, close)
+
+    def _duplicate(self):
+        self.doc.duplicate_clip(self.doc.clip)
+
+    def _mark(self, side: str):
+        a, b = self.doc.marks
+        t = self.player.position()
+        self.doc.mark(t if side == "start" else a, t if side == "end" else b)
+
+    def _cut_marked(self, keep: bool):
+        if self.doc.marked:
+            at = 0.0 if keep else self.doc.marked[0]
+            self.doc.cut_marked(keep)
+            self.player.seek(min(at, max(0.0, self.doc.length - 0.03)))
+
+    def _toggle_ripple(self):
+        self.doc.ripple = self.actions_["ripple"].isChecked()
+        QSettings().setValue("ripple", self.doc.ripple)
+
+    def add_video(self, here: bool = False):
+        kinds = " ".join("*" + e for e in VIDEO_TYPES)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add a video", self._last_folder(), f"Video ({kinds})")
+        for path in reversed(paths) if here else paths:
+            self.doc.add_video(path, self.player.position() if here else None)
+
     def split(self):
+        if self.doc.clip:
+            self.cut()
+            return
         t = self.player.position()
         cue = next(iter(self.doc.project.cues_at(t)), None) or next(iter(self.doc.selected()), None)
         if cue is None:
@@ -789,6 +932,9 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.doc.select([one.id])
 
     def delete(self):
+        if self.doc.clip:
+            self._delete_clip()
+            return
         gone = {c.id for c in self._targets()}
         if gone:
             with self.doc.edit("Delete captions", "cues") as p:
@@ -856,9 +1002,15 @@ class MainWindow(FramelessMixin, QMainWindow):
             return
         if not speech_ready() and not self.set_up_speech():
             return
+        options = self.lyrics.job_options()
+        try:
+            options["video"], self._job_offset = sung_file(self.doc.project)
+        except (OSError, RuntimeError, MediaError) as e:
+            self.notify(f"The sound could not be prepared. {e}")
+            return
         self._job_sound = self.doc.project.sung().id
         self.doc.learner.save()
-        self.job = Job(kind, self, **self.lyrics.job_options())
+        self.job = Job(kind, self, **options)
         self.job.progress.connect(self._job_progress)
         self.job.done.connect(self._job_done)
         self.job.failed.connect(self._job_failed)
@@ -891,13 +1043,17 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     def _on_timeline(self, cues: list[Cue]) -> list[Cue]:
         """Times come back on the sound file's clock; move them to where that sound sits."""
-        sound = self.doc.project.sound(self._job_sound)
+        p = self.doc.project
+        sound, by, first, last = p.sound(self._job_sound), self._job_offset, 0.0, self.doc.length
+        if sound and len(p.tracks()[sound.track]) == 1:         # it may have been moved while the work went on
+            by, last = sound.offset - sound.begin, min(last, sound.stop)
+            first = max(first, sound.offset) if sound.begin else first
         out = []
         for c in cues:
-            c.shift(sound.offset if sound else 0.0)
-            if c.end > 0.2 and c.start < self.doc.length:
-                if c.start < 0:
-                    c.trim(start=0.0)
+            c.shift(by)
+            if c.end > first + 0.2 and c.start < last:
+                if c.start < first:
+                    c.trim(start=first)
                 out.append(c)
         return out
 
@@ -995,7 +1151,14 @@ class MainWindow(FramelessMixin, QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.open_any(e.mimeData().urls()[0].toLocalFile())
+        path = e.mimeData().urls()[0].toLocalFile()
+        onto = self.timeline.rect().contains(self.timeline.mapFrom(self, e.position().toPoint()))
+        if onto and self.doc.media and path.lower().endswith(tuple(VIDEO_TYPES)) and self.doc.media.has_video:
+            self.doc.add_video(path)            # dropped on the timeline: join it on
+        elif onto and self.doc.media and path.lower().endswith(tuple(AUDIO_TYPES)):
+            self.inspector.clips.add_file(path)
+        else:
+            self.open_any(path)
 
     def closeEvent(self, e):
         if not self._may_leave():

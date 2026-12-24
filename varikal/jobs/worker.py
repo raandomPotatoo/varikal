@@ -118,6 +118,8 @@ def train(job: dict) -> dict:
     from ..ml import train as T
     from ..ml.device import release
     from ..ml.separate import voice_track
+    from ..media.mix import sung_file
+    from ..media.pieces import settle
     from ..text.romanize import Romanizer
 
     learner, lang, notes = _learner(), job["language"], []
@@ -140,10 +142,10 @@ def train(job: dict) -> dict:
             p = Project.load(path)
             cues = [c for c in p.cues if c.edited]
             if p.language == lang and cues:
-                sung = p.sung()                     # captions follow the project's clock, clips follow the file's
-                p.video = p.file_of(sung)
+                settle(p)
+                p.video, offset = sung_file(p)      # captions follow the project's clock, files have their own
                 for c in cues:
-                    c.shift(-sung.offset)
+                    c.shift(-offset)
                 voice, _ = voice_track(p.video, job["separate"], job["gpu"], step[f"s{i}"])
                 notes.append(f"{Path(path).stem}: {T.add_clips(lang, p.video, voice, cues)} clips from corrections")
         except Exception as e:

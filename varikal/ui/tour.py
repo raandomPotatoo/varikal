@@ -30,6 +30,15 @@ def chapters(w) -> dict[str, tuple[str, list]]:
             ("Fix the timing", "Drag captions and single words here. Drag their ends to change how long they last.", lambda: w.timeline.view, None),
             ("Make it yours", "Pick a look, then change the font, colours and movement.", lambda: w.inspector, page("Look")),
             ("Save it", "Save video burns the captions in. YouTube prepares a normal video or a Short.", lambda: w.export_button, None)]),
+        "Cut and rearrange": ("Remove, move, join and fade parts of the video", [
+            ("Cut at the playhead", "Click where you want the cut and press the scissors, or C. The sound is cut with the picture.",
+             lambda: w.timeline, None),
+            ("Delete or move a part", "Click a clip and press Delete, or drag it past its neighbour to swap them. Captions go along.",
+             lambda: w.timeline.view, None),
+            ("Trim", "Drag either end of a clip. Drag back out to restore it: your file is never changed.", lambda: w.timeline.view, None),
+            ("Move the rest along", "Turn this on and everything after a caption, word or clip moves when you resize it. "
+             "Hold Alt to switch it for one drag.", lambda: w.timeline.ripple_button, None),
+            ("More", "Right-click a clip for fades, duplicating and joining another video. Ctrl+Z undoes anything.", lambda: w.timeline.view, None)]),
         "Line up sound and picture": ("When the sound is early or late", [
             ("Drag a clip", "The picture and each sound are clips. Drag one sideways to move it in time.", lambda: w.timeline.view, None),
             ("Or type the seconds", "Set exactly when each clip starts, or nudge it by a hundredth of a second.", lambda: w.inspector, page("Sync")),

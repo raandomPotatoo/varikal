@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QLinearGradient, QPainte
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHeaderView, QPushButton,
                                QSizePolicy, QTableWidget, QTableWidgetItem, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from ..core.edit import push_word
 from ..core.lyricfile import clock
 from ..core.model import AudioFx, Cue, Style, Word
 from ..media import effects
@@ -536,7 +537,11 @@ class Inspector(QWidget):
         except ValueError:
             self._show_timing()
             return
-        with self.doc.edit("Time word", "cues"):
+        with self.doc.edit("Time word", "cues") as p:
+            if self.doc.ripple:
+                push_word(p, cue.id, r, "start" if item.column() == 1 else "end", t, self.doc.length)
+                self._show_timing()
+                return
             setattr(cue.words[r], "start" if item.column() == 1 else "end", t)
             cue.fit_words()
         self._show_timing()

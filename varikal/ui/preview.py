@@ -112,11 +112,14 @@ class Preview(QWidget):
         soft.raised(p, fr.adjusted(-7, -7, 7, 7), 14, 5)
         p.fillRect(fr, QColor("black"))
         if not self.image.isNull():
-            if self.t >= self.doc.project.video_offset - 1e-3:
+            if shot := self.doc.shot_shown(self.t):
                 self._picture(p, fr)
+                if (level := shot.level(self.t)) < 1:
+                    p.fillRect(fr, QColor(0, 0, 0, round(255 * (1 - level))))
             else:
+                first = min((s.offset for s in self.doc.project.shots), default=0.0)
                 p.setPen(QColor("#AAB7CE"))
-                p.drawText(fr, Qt.AlignmentFlag.AlignCenter, "The picture starts later")
+                p.drawText(fr, Qt.AlignmentFlag.AlignCenter, "The picture starts later" if self.t < first else "No picture here")
         elif not self.doc.media.has_video:
             p.setPen(QColor(theme.MUTED))
             p.drawText(fr.adjusted(20, 20, -20, -20), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
@@ -153,7 +156,7 @@ class Preview(QWidget):
         iw, ih = img.width(), img.height()
         cover = max(fr.width() / iw, fr.height() / ih)
         w, h = fr.width() / cover, fr.height() / cover              # what a full crop would show
-        if f.size(self.doc.media.width, self.doc.media.height) == (self.doc.media.width, self.doc.media.height):
+        if abs(iw / ih - fr.width() / fr.height()) < 0.02 * iw / ih and f.shape in ("original", ""):
             p.drawImage(fr, img)
         elif f.fill == "crop":
             p.drawImage(fr, img, QRectF((iw - w) * f.pan, (ih - h) * f.pan, w, h))

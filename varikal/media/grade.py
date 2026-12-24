@@ -126,9 +126,9 @@ def vignette(w: int, h: int, amount: float, size: float) -> QImage:
     return QImage(out.tobytes(), w, h, 4 * w, QImage.Format.Format_ARGB32_Premultiplied).copy()
 
 
-def frame_filters(f: Frame, w: int, h: int) -> str:
+def frame_filters(f: Frame, w: int, h: int, canvas: tuple[int, int] | None = None) -> str:
     """A filter chain that puts a ``w`` by ``h`` picture into the chosen shape, or nothing."""
-    W, H = f.size(w, h)
+    W, H = canvas or f.size(w, h)
     if (W, H) == (w, h):
         return ""
     if f.fill == "crop":

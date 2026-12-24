@@ -11,6 +11,7 @@ from PySide6.QtGui import QImage, QTransform
 
 from ..core.model import Grade
 from .grade import Grader
+from .pieces import info_of
 from .probe import MediaInfo
 
 _MATRIX = {"bt709": "ITU709", "bt601": "ITU601", "bt2020": "BT2020"}
@@ -85,23 +86,25 @@ class PreviewReader(QThread):
     ready = Signal(QImage, float)
     failed = Signal(str)
 
-    def __init__(self, info: MediaInfo, long_side: int = 1280, parent=None):
+    def __init__(self, long_side: int = 1280, parent=None):
         super().__init__(parent)
-        self.info, self.long_side = info, long_side
+        self.long_side = long_side
         self._cond = threading.Condition()
-        self._want: float | None = None
+        self._want: tuple[str, float] | None = None     # file, and seconds into it
         self._stop = False
         self._grade = Grade()
         self._again = False         # draw the same frame once more, with a new grade
 
-    def set_grade(self, grade: Grade, t: float):
+    def set_grade(self, grade: Grade, path: str = "", t: float = 0.0):
         with self._cond:
-            self._grade, self._again, self._want = replace(grade), True, t
+            self._grade, self._again = replace(grade), True
+            if path:
+                self._want = path, t
             self._cond.notify()
 
-    def request(self, t: float):
+    def request(self, path: str, t: float):
         with self._cond:
-            self._want = t
+            self._want = path, t
             self._cond.notify()
 
     def stop(self):
@@ -111,11 +114,7 @@ class PreviewReader(QThread):
         self.wait()
 
     def run(self):
-        try:
-            reader = FrameReader(self.info, self.long_side)
-        except Exception as e:
-            self.failed.emit(str(e))
-            return
+        readers: dict[str, FrameReader] = {}        # the few files used last stay open
         last, grader = None, Grader()
         while True:
             with self._cond:
@@ -123,26 +122,36 @@ class PreviewReader(QThread):
                     self._cond.wait()
                 if self._stop:
                     break
-                t, self._want = self._want, None
+                (path, t), self._want = self._want, None
                 grade, again, self._again = self._grade, self._again, False
             try:
-                # While scrubbing, show something as soon as a newer jump arrives.
-                frame = reader.frame_at(t, lambda: self._stop or (
-                    self._want is not None and abs(self._want - t) > 0.25))
-                if frame is not None and (again or frame.pts != last):
-                    last = frame.pts
-                    self.ready.emit(to_qimage(frame, self.info, self.long_side, grader, grade), t)
+                reader = readers.pop(path, None) or FrameReader(info_of(path), self.long_side)
+                readers[path] = reader
+                while len(readers) > 3:
+                    readers.pop(next(iter(readers))).close()
+
+                def newer() -> bool:
+                    """While scrubbing, show something as soon as a newer jump arrives."""
+                    want = self._want
+                    return self._stop or (want is not None and (want[0] != path or abs(want[1] - t) > 0.25))   # noqa: B023
+
+                frame = reader.frame_at(t, newer)
+                if frame is not None and (again or (path, frame.pts) != last):
+                    last = path, frame.pts
+                    self.ready.emit(to_qimage(frame, reader.info, self.long_side, grader, grade), t)
             except Exception as e:  # a damaged frame should not end the preview
                 last = None
-                reader._frames = None
+                if path in readers:
+                    readers.pop(path).close()
                 self.failed.emit(str(e))
-        reader.close()
+        for reader in readers.values():
+            reader.close()
 
 
 class ThumbnailMaker(QThread):
     """Fills in timeline thumbnails, coarse first so the strip appears quickly."""
 
-    ready = Signal(int, QImage)
+    ready = Signal(str, int, QImage)       # file, number, picture
 
     def __init__(self, info: MediaInfo, count: int, height: int = 96, parent=None):
         super().__init__(parent)
@@ -173,5 +182,5 @@ class ThumbnailMaker(QThread):
                 except Exception:
                     continue
                 if img is not None:
-                    self.ready.emit(i, img)
+                    self.ready.emit(self.info.path, i, img)
         reader.close()

@@ -210,7 +210,7 @@ class RecordDialog(SoftDialog):
         if self.has_video:
             self.taken.emit(str(rec.path), offset)
             if self.mute_old.isChecked():
-                for s in self.doc.project.sounds:
+                for s in list(self.doc.project.sounds):
                     if not s.path and not s.muted:
                         self.doc.set_sound(s.id, "Mute sound", muted=True)
             loud = " It was too loud in places; turn the microphone down for the next one." if rec.clipped else ""

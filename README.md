@@ -8,7 +8,7 @@ Everything runs on your computer. The internet is used only to download the spee
 
 ## Install
 
-**Windows 10 or 11:** run `Varikal-Setup-1.1.0.exe`. Python is included and no administrator password is needed.
+**Windows 10 or 11:** run `Varikal-Setup-1.2.0.exe`. Python is included and no administrator password is needed.
 The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
 (about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.
@@ -49,6 +49,24 @@ separating vocals, timing lyrics and training; recognising words runs on the pro
 
 Burning text into a video means the picture has to be encoded again, so "no compression" is only literally true of
 Lossless. Unedited sound is copied without re-encoding whenever the file type allows it. Instagram compresses every upload itself.
+
+## Cut and rearrange
+
+Your files are never changed; anything you cut or trim can be brought back.
+
+- **Cut** at the playhead with the scissors or **C**. The video's own sound is cut with it. Added music plays on,
+  unless the lyrics are sung on it.
+- **Delete** a clip with the Delete key and the gap closes, captions included. Shift + Delete leaves the gap black.
+- **Trim** by dragging either end of a clip, or press **Q** or **W** to trim its start or end to the playhead.
+- **Reorder** by dragging a clip past its neighbour. **Ctrl + D** plays it twice.
+- **Mark a part** with **I** and **O**, then cut it out (**X**) or keep only that part (**Shift + X**).
+- **Join videos** with **Clip > Add another video**, or drop them on the timeline. Other sizes are fitted to the first video.
+- **Fade** a clip in or out from its right-click menu, or set the seconds in **Sound > Sync**.
+- **Link picture and sound** (**L**) decides whether they move together or on their own.
+- **Move the rest along** (**N**): when you resize or move a caption, word or clip, everything after it moves too.
+  Dragging a caption's left end moves the captions before it. Hold **Alt** to switch it for one drag.
+
+A video that is cut, joined or faded gets an even frame rate and its sound is encoded again. An uncut video is saved as before.
 
 ## Line up sound and picture
 
@@ -112,7 +130,12 @@ Training the Tiny model on 71 short Hindi clips took it from 48% to 26% on clips
 | Space | Play or pause |
 | Left, Right | One frame; with Shift, one second |
 | Up, Down | Previous or next caption |
-| S, M, A | Split, join, add |
+| C | Cut the video at the playhead |
+| Q, W | Trim the clip's start or end to the playhead |
+| Delete, Shift + Delete | Delete; delete a clip and leave a gap |
+| I, O, X | Mark start, mark end, cut out the marked part |
+| N, L | Move the rest along; link picture and sound |
+| S, M, A | Split, join, add captions |
 | R | Record |
 | Ctrl + U | YouTube |
 | F1 | Tutorial |
