@@ -264,6 +264,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
         val key = listOf(p.video, long, p.sounds, p.trackFx, fx.enabled, fx.tempo, fx.pitch, fx.character, fx.denoise, fx.deess, fx.pops).toString()
         if (key == heard) { player.use(pcm, fx, long); return }
         cook?.cancel()
+        if (pcm == null) player.use(null, fx, long)         // the timeline moves at once, and the sound joins when it is ready
         cook = viewModelScope.launch {
             if (!now) delay(220)
             cooking = 0.0

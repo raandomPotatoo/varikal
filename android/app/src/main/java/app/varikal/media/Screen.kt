@@ -47,11 +47,14 @@ class Screen(private var painter: CaptionPainter, private val player: Player) {
         done.await(1, TimeUnit.SECONDS)         // the system takes the old one away as soon as this returns
     }
 
+    /** At the very end the last picture stays. */
+    private fun at() = player.position.coerceAtMost((player.length - .03).coerceAtLeast(0.0))
+
     private fun draw() {
-        val p = project ?: return; val w = window ?: return; val g = gl!!; val t = player.position
+        val p = project ?: return; val w = window ?: return; val g = gl!!; val t = at()
         g.use(w); val (wide, high) = g.size(w)
         if (wide < 2 || high < 2) return
-        stage!!.draw(p, t, wide, high, frame = frame ?: p.frame, now = { player.position }) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
+        stage!!.draw(p, t, wide, high, frame = frame ?: p.frame, now = { at() }) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
         problem = stage!!.problem
         g.show(w)
         if (player.playing) stage!!.prepare(p, t)

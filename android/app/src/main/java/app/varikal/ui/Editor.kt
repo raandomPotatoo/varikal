@@ -166,16 +166,17 @@ fun EditCue(s: Studio, id: String, close: () -> Unit) {
 @Composable
 private fun Transport(s: Studio, time: State<Double>, narrow: Boolean = false, full: () -> Unit) {
     val on by rememberPlaying(s)
+    BoxWithConstraints(Modifier.fillMaxWidth()) { val tight = narrow || maxWidth < 350.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale        // no room for the length too
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp), Arrangement.Center, Alignment.CenterVertically) {
         // Digits of one width, so nothing shakes while the time runs.
-        Text(if (narrow) clock(time.value) else "${clock(time.value)} / ${clock(s.length)}", Modifier.weight(1f).padding(start = 8.dp), style = TextStyle(fontFamily = Type.family, fontSize = 13.sp, color = look.muted, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), maxLines = 1)
+        Text(if (tight) clock(time.value) else "${clock(time.value)} / ${clock(s.length)}", Modifier.weight(1f).padding(start = 8.dp), style = TextStyle(fontFamily = Type.family, fontSize = 13.sp, color = look.muted, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), maxLines = 1)
         Round("prev", "Caption before", flat = true) { step(s, -1) }
         Round(if (on) "pause" else "play", if (on) "Pause" else "Play", size = 60.dp, main = true) { toggle(s) }
         Round("next", "Next caption", flat = true) { step(s, 1) }
         Row(Modifier.weight(1f), Arrangement.End, Alignment.CenterVertically) {
             if (!s.ready) Column(Modifier.width(60.dp)) { Text("Sound", fontSize = 11.sp, color = look.muted); Bar(s.cooking) }
             Round("full", "See it full screen", flat = true) { s.player.pause(); full() } }
-    }
+    } }
 }
 
 // --- the tools below the timeline

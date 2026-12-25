@@ -32,7 +32,7 @@ import kotlin.math.abs
  * The phone's camera. Every picture goes through here to the screen and, while filming, to a file,
  * so the exact moment of the first one is known and it can be put in time with the voice.
  */
-class Camera(private val context: Context, private val owner: LifecycleOwner, private val problem: (String) -> Unit) {
+class Camera(private val context: Context, private val owner: LifecycleOwner, private val most: Size = Size(1920, 1080), private val problem: (String) -> Unit) {
     class Take(val file: File, val began: Long, val seconds: Double)
 
     private val thread = HandlerThread("camera").apply { start() }
@@ -65,7 +65,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                 val cameras = wait.get(); val want = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 val which = if (cameras.hasCamera(want)) want else if (cameras.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
                 val show = Preview.Builder().setTargetRotation(rotation).setTargetFrameRate(Range(30, 30)).setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
+                    .setResolutionStrategy(ResolutionStrategy(most, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
                 val sensor = Camera2CameraInfo.from(cameras.getCameraInfo(which)).getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 show.setSurfaceProvider(ContextCompat.getMainExecutor(context)) { ask ->
                     on.post {
@@ -127,25 +127,29 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private fun hear(r: Reel, x: ShortArray, n: Int, at: Long) {
         val first = r.first; if (first == 0L || r.sound == null) return
         if (r.heard < 0) { if (at < first) return; r.heard = (at - first) * RATE / 1_000_000_000 }
+        val late = (at - first) * RATE / 1_000_000_000 - r.heard; if (late > RATE / 20) r.heard += late        // sound the phone dropped
         val b = FloatArray(n) { x[it] / 32768f }
         synchronized(r) { try { r.sound.sound(arrayOf(b, b), n, r.heard, false) } catch (_: IllegalStateException) {} ; r.heard += n }
     }
 
     /** Ends the film and hands it over, or null when there is nothing in it. */
-    fun cut(mic: Microphone?, keep: Boolean = true, done: (Take?) -> Unit) { on.post {
-        val r = reel; reel = null; mic?.listen(null)
+    fun cut(mic: Microphone?, keep: Boolean = true, done: (Take?) -> Unit) { mic?.listen(null); on.post {
+        val r = reel; reel = null
         if (r == null) { done(null); return@post }
         var take: Take? = null
         try {
             if (keep && r.first > 0) {
                 r.video.codec.signalEndOfInputStream(); r.video.drain(true)
-                synchronized(r) { r.sound?.let { it.sound(Array(2) { FloatArray(1024) }, 1024, maxOf(0, r.heard), true); it.drain(true) } }
+                // A film whose sound broke off is still a film.
+                try { synchronized(r) { r.sound?.let { it.sound(Array(2) { FloatArray(1024) }, 1024, maxOf(0, r.heard), true); it.drain(true) } } }
+                catch (e: Exception) { android.util.Log.w("Varikal", "the sound of the film", e) }
                 r.mp4.finish(); take = Take(r.file, r.first, (r.last - r.first) / 1e9)
             }
-        } catch (e: Exception) { problem("The film could not be saved. ${e.message ?: ""}".trim()) }
+        } catch (e: Exception) { android.util.Log.w("Varikal", "film", e); problem("The film could not be saved. ${e.message ?: ""}".trim()) }
         finally { gl.drop(r.window); r.surface.release(); r.video.close(); r.sound?.close(); r.mp4.drop(); if (take == null) r.file.delete() }
         done(take)
     } }
 
-    fun close() { stop(); if (filming) cut(null, false) {}; on.post { window?.let { gl.drop(it) }; small?.close(); stage.close(); gl.close(); thread.quitSafely() } }
+    fun close() { stop(); if (filming) cut(null, false) {}; on.post { st = null         // frames still on their way are ignored
+        window?.let { gl.drop(it) }; small?.close(); stage.close(); gl.close(); thread.quitSafely() } }
 }

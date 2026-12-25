@@ -37,20 +37,21 @@ class Mp4(file: File, private val tracks: Int) {
 
 /** One encoder and its track in the file. */
 class Encoder(val codec: MediaCodec, private val to: Mp4) {
-    private var track = -1; private val info = MediaCodec.BufferInfo()
+    private var track = -1; private val info = MediaCodec.BufferInfo(); private var over = false
     /** Leaves out this much from the beginning, in microseconds. */
     var lead = 0L
     /** Hands on what is finished. With [end], waits for the last of it. */
     fun drain(end: Boolean = false) {
-        var until = System.nanoTime() + 10_000_000_000
+        if (over) return            // the last of it may already have come with an earlier call
+        var until = System.nanoTime() + 30_000_000_000
         while (true) {
             val o = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
             if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) track = to.add(codec.outputFormat)
             else if (o >= 0) {
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0 && info.presentationTimeUs > lead - 500) { info.presentationTimeUs = max(0, info.presentationTimeUs - lead); to.write(track, codec.getOutputBuffer(o)!!, info) }
                 val last = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                codec.releaseOutputBuffer(o, false); until = System.nanoTime() + 10_000_000_000      // slow is fine, silent is not
-                if (last) return
+                codec.releaseOutputBuffer(o, false); until = System.nanoTime() + 30_000_000_000      // slow is fine, silent is not
+                if (last) { over = true; return }
             } else if (!end) return
             else if (System.nanoTime() > until) throw MediaProblem("The phone's video encoder stopped answering.")
         }

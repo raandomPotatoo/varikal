@@ -106,7 +106,7 @@ fun Sing(s: Studio) {
     val tracks = p.soundLanes(); var music by remember { mutableStateOf(tracks.entries.lastOrNull { it.value[0].backing && !it.value[0].name.startsWith("Phone") }?.key ?: "") }
     var volume by remember { mutableDoubleStateOf(s.prefs.getFloat("volume", .8f).toDouble()) }; var late by remember { mutableDoubleStateOf(s.prefs.getFloat("late", 0f).toDouble()) }
     var muteOld by remember { mutableStateOf(true) }; var polish by remember { mutableStateOf(true) }; var muteTakes by remember { mutableStateOf(true) }
-    var state by remember { mutableStateOf("") }; var count by remember { mutableIntStateOf(0) }; var start by remember { mutableDoubleStateOf(0.0) }; var file by remember { mutableStateOf<File?>(null) }; var taken by remember { mutableStateOf(false) }
+    var state by remember { mutableStateOf("") }; var count by remember { mutableIntStateOf(0) }; var start by remember { mutableDoubleStateOf(0.0) }; var file by remember { mutableStateOf<File?>(null) }; var taken by remember { mutableStateOf(false) }; var begun by remember { mutableStateOf<Long?>(null) }
     val camera = remember(see) { if (see) Camera(c, owner) { s.say(it) } else null }; var front by remember { mutableStateOf(true) }; val turn = androidx.compose.ui.platform.LocalView.current.display?.rotation ?: Surface.ROTATION_0
     DisposableEffect(camera) { onDispose { camera?.close() } }; LaunchedEffect(camera, front, turn) { camera?.start(front, turn) }
     LaunchedEffect(music) { s.alone(music) }; LaunchedEffect(volume) { s.player.volume = volume.toFloat() }; LaunchedEffect(output) { s.player.device = outDev }
@@ -117,7 +117,7 @@ fun Sing(s: Studio) {
         val was = state; state = ""; if (was.isEmpty() || was == "count") return
         val m = mic ?: return; val f = file ?: return; val stopAt = s.player.position; val pace = p.fx.rate.takeIf { music.isEmpty() } ?: 1.0
         // When the singer heard a moment of the song, and when the microphone heard the singer, by the same clock.
-        val ref = min(stopAt, start + 2); val heard = s.player.heardAt(ref) ?: (System.nanoTime() - ((stopAt - ref) / pace * 1e9).toLong())
+        val ref = min(stopAt, start + 2); val heard = begun?.let { it + ((ref - start) / pace * 1e9).toLong() } ?: s.player.heardAt(ref) ?: (System.nanoTime() - ((stopAt - ref) / pace * 1e9).toLong())
         val long = m.done(); s.player.pause()
         fun place(nanos: Long) = ref + (nanos - heard) / 1e9 * pace - late / 1000
         val lead = place(m.began); val ok = keep && long > .3 && stopAt - start > .3
@@ -127,14 +127,17 @@ fun Sing(s: Studio) {
     }
     fun begin() {
         if (mic == null) { if (!hear) ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) else s.say("The microphone could not be opened. Another app may be using it."); return }
-        if (!s.ready) { s.say("The music is still being prepared."); return }
+        if (!s.ready) { s.say("The music is still being prepared: ${(s.cooking * 100).toInt().coerceIn(0, 99)} %."); return }
         start = if (s.player.position >= s.length - .5) 0.0 else s.player.position; s.player.pause(); state = "count"
     }
     LaunchedEffect(state) {
         if (state == "count") {
             val f = s.store.free(s.folder!!, "Voice", "wav"); val film = camera?.let { s.store.free(s.folder!!, "Camera", "mp4") }
             for (k in 3 downTo 1) { count = k; if (k == 1) { file = f; mic!!.keep(f); if (film != null) camera!!.film(film, null) { ok -> if (!ok) s.say("The camera could not film, so only your voice is recorded.") } }; delay(900) }
-            s.player.seek(start); s.player.play(); state = "on"; while (s.player.playing) delay(60); if (state == "on") stop(true)
+            s.player.seek(start); s.player.play(); state = "on"          // which starts this effect anew
+        } else if (state == "on") {
+            // The player forgets its clock when the song ends, so the moment is noted while it plays.
+            begun = null; while (s.player.playing) { if (begun == null || s.player.position < start + 3) s.player.heardAt(start)?.let { begun = it }; delay(60) }; stop(true)
         }
     }
     fun out() { stop(false); s.place = Place.EDITOR }

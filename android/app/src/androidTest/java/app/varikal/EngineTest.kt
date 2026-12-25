@@ -66,6 +66,31 @@ class EngineTest {
         }
     }
 
+    /** The microphone and the player must tell the same time, or a voice lands in the wrong place. */
+    @Test fun microphoneClock() {
+        val i = InstrumentationRegistry.getInstrumentation(); i.uiAutomation.grantRuntimePermission(i.targetContext.packageName, android.Manifest.permission.RECORD_AUDIO)
+        val m = app.varikal.media.Microphone(i.targetContext, null); assertTrue("no microphone", m.works); m.start(); Thread.sleep(1500)
+        val f = File(i.targetContext.cacheDir, "voice.wav"); val t0 = System.nanoTime(); m.keep(f); Thread.sleep(3000); val long = m.done(); val off = (m.began - t0) / 1e9; m.close()
+        Log.i("VK", "voice of $long s, began $off s after it was asked for")
+        assertEquals(0.0, off, .5); assertTrue("only $long s", long > 1.5)
+    }
+
+    /** Films a few seconds with sound. Small, as an emulator has no fast encoder. */
+    @Test fun cameraFilms() {
+        val i = InstrumentationRegistry.getInstrumentation(); val c = i.targetContext
+        for (p in listOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)) i.uiAutomation.grantRuntimePermission(c.packageName, p)
+        val owner = object : androidx.lifecycle.LifecycleOwner { override val lifecycle = androidx.lifecycle.LifecycleRegistry(this) }
+        var told: String? = null; val cam = Camera(c, owner, android.util.Size(320, 240)) { told = it }; val mic = Microphone(c, null); mic.start()
+        i.runOnMainSync { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED; cam.start(true, 0) }
+        val seen = java.util.concurrent.CountDownLatch(3); cam.watch { seen.countDown() }; assertTrue("no picture", seen.await(60, java.util.concurrent.TimeUnit.SECONDS)); cam.watch(use = null)
+        val f = File(c.cacheDir, "film.mp4"); val done = java.util.concurrent.CountDownLatch(1); var take: Camera.Take? = null; val t0 = System.nanoTime()
+        cam.film(f, mic) {}; Thread.sleep(20_000); cam.cut(mic) { take = it; done.countDown() }; done.await(60, java.util.concurrent.TimeUnit.SECONDS)
+        i.runOnMainSync { cam.close() }; mic.close(); Thread.sleep(1500)
+        assertNull(told); val t = take!!; val x = Probe.info(f.path); Log.i("VK", "film $x, ${t.seconds} s, began ${(t.began - t0) / 1e9} s after it was asked for")
+        assertTrue(x.hasVideo && x.hasAudio && t.seconds > 2); assertEquals(t.seconds, x.duration, 3.0)
+        f.copyTo(File(dir, "film.mp4"), true)
+    }
+
     @Test fun savingWorks() {
         val p = project(); Edit.cut(p, 4.0); Edit.cut(p, 8.0); Edit.delete(p, p.shots[1].id); p.fx = AudioFx(reverb = .2); p.shots[0].fadeIn = .5
         val out = File(dir, "saved.mp4"); out.delete(); val t0 = System.nanoTime(); val seen = mutableListOf<Double>()
