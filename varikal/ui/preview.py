@@ -138,6 +138,10 @@ class Preview(QWidget):
             return [sample]
         return cues
 
+    def _scene(self, t: float, w: int, h: int):
+        sample = None if self.doc.project.cues else self.shown()
+        return self._painter.scene(self.doc.project, t, w, h, sample)
+
     def _active(self) -> Cue | None:
         cues = self.shown()
         return next((c for c in cues if c.id in self.doc.selection), cues[-1] if cues else None)
@@ -189,12 +193,9 @@ class Preview(QWidget):
         p.save()
         p.setClipRect(fr, Qt.ClipOperation.IntersectClip if self.phone else Qt.ClipOperation.ReplaceClip)
         p.translate(fr.topLeft())
-        for c in self.shown():
-            style = self.doc.style_of(c)
-            state = None
-            if not self.playing and c.id in self.doc.selection + ["sample"]:
+        for c, style, state in self._scene(self.t, w, h):
+            if self.doc.project.style.lines != "scroll" and not self.playing and c.id in self.doc.selection + ["sample"]:
                 # While editing, show the caption settled rather than mid-fade.
-                state = frame_state(c, style, self.t)
                 state = type(state)(1.0, 1.0, 0.0, state.words, state.box)
             self._painter.paint(p, c, style, self.t, w, h, state)
         p.restore()
@@ -270,8 +271,8 @@ class Preview(QWidget):
         shown, self.image, self._backdrop = self.image, picture, None
         self._picture(p, QRectF(0, 0, w, h), self.doc.shot_shown(t))
         self.image, self._backdrop = shown, None
-        for c in self.doc.project.cues_at(t):
-            self._painter.paint(p, c, self.doc.style_of(c), t, w, h)
+        for c, style, state in self._painter.scene(self.doc.project, t, w, h):
+            self._painter.paint(p, c, style, t, w, h, state)
         p.end()
         return out
 
@@ -286,8 +287,9 @@ class Preview(QWidget):
         p.save()
         p.setClipRect(fr, Qt.ClipOperation.IntersectClip)
         p.translate(fr.topLeft())
-        for c in self.shown():
-            self._painter.paint(p, c, self.doc.style_of(c), self.t, round(fr.width()), round(fr.height()))
+        size = round(fr.width()), round(fr.height())
+        for c, style, state in self._scene(self.t, *size):
+            self._painter.paint(p, c, style, self.t, *size, state)
         p.restore()
 
     def _controls(self, p: QPainter, cue: Cue):

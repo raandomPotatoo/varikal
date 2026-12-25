@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QImage, QKeySequence
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QMainWindow,
                                QMenu, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
@@ -30,9 +30,11 @@ from . import theme
 from .chrome import FramelessMixin, SoftDialog, ask
 from .dialogs import ExportDialog, TrainDialog
 from .document import Document
+from .guides import is_example, make_example
 from .inspector import TIDY, Inspector
 from .karaoke import KaraokeDialog
 from .lyrics_panel import LyricsPanel
+from .phone_link import PhoneDialog
 from .preview import Preview
 from .record_dialog import RecordDialog
 from .setup_dialog import SetupDialog, speech_ready
@@ -190,10 +192,12 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("setup", "Set up speech tools…", "", self.set_up_speech)
         A("learn", "Teach", "learn", self.open_training, "", "Train on your songs and review learned spellings")
         A("export", "Save video", "export", self.open_export, "Ctrl+R", "Burn the captions into the video")
-        A("youtube", "YouTube", "youtube", self.open_youtube, "Ctrl+U",
-          "Prepare a normal video or a Short for YouTube")
+        A("youtube", "Publish", "youtube", self.open_youtube, "Ctrl+U",
+          "Make the right file for YouTube or Instagram, and send it to your phone")
         A("record", "Record", "mic", self.open_recorder, "R", "Record a microphone over the video")
-        A("karaoke", "Karaoke", "stage", self.open_karaoke, "Ctrl+K", "Sing to a backing track in your headphones and record your voice")
+        A("karaoke", "Karaoke", "stage", self.open_karaoke, "Ctrl+K", "Sing to the music in your headphones and record your voice, with your phone as the camera if you like")
+        A("separate", "Separate singer and music", "", self.separate, "", "Make two tracks from the song, so you can silence the singer or the music")
+        A("from_phone", "Get a video from your phone…", "mobile", self.open_from_phone, "", "Scan a code and send a video from the phone over your Wi-Fi")
         A("clean", "Clean up the sound", "", self.clean_sound, "", "Less noise, pops, clicks and rumble, and softer s sounds")
         A("speed", "Clip speed and fades", "", lambda: self.inspector.show_page("Sync"), "", "Play the chosen clip slower or faster")
         A("turn", "Turn the picture right", "", lambda: self.inspector.shape._turn(90), "", "A quarter turn, for the chosen clip or all of them")
@@ -207,7 +211,8 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("still", "Save this moment as a picture…", "camera", self.save_still)
         A("compare", "Show the original picture", "", self._compare, "", checkable=True)
         A("safe", "Shade what Instagram covers", "", lambda: self.safe_button.click(), checkable=True)
-        A("tutorial", "Tutorial", "help", self.open_help, "F1")
+        A("tutorial", "Help and examples", "help", self.open_help, "F1", "Step-by-step guides, with an example for each")
+        A("example", "Open the example song", "", self.open_example, "", "A short practice song with its lyrics already timed, to try things on")
         A("shortcuts", "Keyboard shortcuts", "", self.open_shortcuts)
         A("about", f"About {APP_NAME}", "", self.open_about)
         A("import_lyrics", "Import timed lyrics…", "", self.import_lyrics)
@@ -229,18 +234,18 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("quit", "Quit", "", self.close, K.Quit)
 
         menus = {
-            "File": ["new", "open", None, "save", "save_as", None, "import_lyrics", "export_srt", "export_lrc", "text", None,
+            "File": ["new", "open", "from_phone", None, "save", "save_as", None, "import_lyrics", "export_srt", "export_lrc", "text", None,
                      "export", "youtube", None, "quit"],
             "Edit": ["undo", "redo", None, "select_all", "add", "split", "merge", "delete", None, "ripple"],
             "Clip": ["cut", "trim_start", "trim_end", None, "delete", "delete_gap", "duplicate", "close_gaps", "speed", None,
                      "mark_in", "mark_out", "cut_out", "keep_marked", "clear_marks", None, "add_video", "insert_video", None,
                      "link", "ripple"],
             "Lyrics": ["paste", "align", "transcribe", "tap", None, "learn", "setup"],
-            "Sound": ["record", "karaoke", "add_sound", None, "sync", "effects", "clean"],
+            "Sound": ["record", "karaoke", "add_sound", "separate", None, "sync", "effects", "clean"],
             "Picture": ["colour", "shape", "turn", "mirror", None, "phone", "compare", "safe", "still"],
             "Playback": ["play", "back", "forward", "back_s", "forward_s", "previous", "next", "start", "end"],
             "View": ["zoom_in", "zoom_out", "fit"],
-            "Help": ["tutorial", "shortcuts", None, "about"],
+            "Help": ["tutorial", "example", "shortcuts", None, "about"],
         }
         for name, keys in menus.items():
             menu = self._menu(self.title_bar.menus.addMenu(name))
@@ -267,7 +272,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         spacer.setStyleSheet("background: transparent")
         bar.addWidget(spacer)
         self.export_button = button("Save video", self.open_export, primary=True, tip=self.actions_["export"].toolTip())
-        self.youtube_button = button("YouTube", self.open_youtube, tip=self.actions_["youtube"].toolTip())
+        self.youtube_button = button("Publish", self.open_youtube, tip=self.actions_["youtube"].toolTip())
         bar.addWidget(self.youtube_button)
         bar.addWidget(self.export_button)
         for b in bar.findChildren(QToolButton):
@@ -435,6 +440,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         d.fx_changed.connect(self.inspector.scope_.sound_changed)
         d.grade_changed.connect(self._regrade)
         d.clips_changed.connect(self._clips_changed)
+        d.video_changed.connect(self._video_changed)
         self.preview.menu_requested.connect(self._picture_menu)
         self.preview.pictured.connect(self.inspector.colour.picture)
         self.inspector.page_changed.connect(lambda _: self.inspector.colour.picture(self.preview.image))
@@ -519,6 +525,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         a["transcribe"].setEnabled(d.has_sound and not busy)
         a["align"].setEnabled(d.has_sound and not busy and bool(d.project.lyrics.strip()))
         picture = media and d.media.has_video
+        a["separate"].setEnabled(d.has_sound and not busy)
         for k in ("export", "youtube"):
             a[k].setEnabled(picture and not busy)
         for k in ("still", "compare", "safe", "add_video", "insert_video", "close_gaps"):
@@ -628,16 +635,27 @@ class MainWindow(FramelessMixin, QMainWindow):
         v.thumbs, v.thumb_count, v.waves, self._tracks, self._treated = {}, {}, {}, {}, {}
         self.player.load(None, v.duration, self.doc.project.fx)
         if info and info.has_video:
-            self.reader = PreviewReader(parent=self)
-            self.reader.ready.connect(self.preview.set_image)
-            self.reader.failed.connect(lambda why: self.notify(f"Part of the video could not be shown. {why}"))
-            self.reader.start()
-            self._regrade()
-            self._load_thumbs()
+            self._start_reader()
         self._load_sounds()
         v.fit()
         self._show_time(0.0)
         self._update_actions()
+
+    def _start_reader(self):
+        self.reader = PreviewReader(parent=self)
+        self.reader.ready.connect(self.preview.set_image)
+        self.reader.failed.connect(lambda why: self.notify(f"Part of the video could not be shown. {why}"))
+        self.reader.start()
+        self._regrade()
+        self._load_thumbs()
+
+    def _video_changed(self):
+        """What a phone filmed became the project's own video, or that was undone."""
+        self.preview.image = QImage()
+        if self.doc.media and self.doc.media.has_video and self.reader is None:
+            self._start_reader()
+        self.timeline.view.duration = self.doc.length
+        self.timeline.view.redraw()
 
     def _load_thumbs(self):
         """Small pictures for every video file in the timeline that has none yet."""
@@ -780,6 +798,48 @@ class MainWindow(FramelessMixin, QMainWindow):
     def clean_sound(self):
         self.inspector.show_page("Effects")
         self.doc.set_fx(TIDY, "Clean up sound")
+
+    def separate(self):
+        """Two tracks from the song: the music and the singer."""
+        if self.job or not self.doc.has_sound or not speech_ready() and not self.set_up_speech():
+            return
+        p = self.doc.project
+        one = p.sung()
+        source = Path(p.file_of(one))
+        folder = Path(p.path).parent if p.path else projects_dir()
+        self._split_track = one.track
+        self.job = Job("karaoke", self, video=str(source), out=str(folder / f"{source.stem} music.wav"),
+                       voice_out=str(folder / f"{source.stem} singer.wav"), gpu=True)
+        self.job.progress.connect(self._job_progress)
+        self.job.done.connect(self._separated)
+        self.job.failed.connect(self._job_failed)
+        self._job_progress(0, "Separating singer and music")
+        self.job_panel.show()
+        self._update_actions()
+        self.job.start()
+
+    def _separated(self, result: dict):
+        self._end_job()
+        if self._split_track not in self.doc.project.tracks():
+            self.notify("The sound was removed meanwhile, so the two tracks were not added.")
+            return
+        self.doc.add_split(self._split_track, result["path"], result["voice"])
+        self.inspector.show_page("Sync")
+        self.notify("The singer and the music are now separate sounds. Mute either one on the right.")
+
+    def open_from_phone(self):
+        self.player.pause()
+        folder = str(Path(self.doc.project.path).parent) if self.doc.project.path else ""
+        d = PhoneDialog(self, folder=folder)
+        got = []
+        d.arrived.connect(got.append)
+        d.exec()
+        if got:
+            if self.doc.media and self.doc.media.has_video:
+                self.doc.add_video(got[0])
+                self.notify("The video from your phone was added at the end.")
+            else:
+                self.new_project(got[0])
 
     def _recorder_closed(self):
         self._recorder.deleteLater()
@@ -1257,11 +1317,41 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     def open_help(self, first: bool = False):
         self.player.pause()
+        if self._tour is not None:
+            self._tour.stop()
         d = HelpDialog(self, first)
         d.exec()
         if d.steps:
-            self._tour = Tour(self, d.steps)
-            self._tour.ended.connect(lambda: setattr(self, "_tour", None))
+            back = self.doc.project.path if not is_example(self.doc.project) else ""
+            if d.example and not self.open_example(d.example, not d.guides[d.chosen].empty):
+                return
+            self._tour = Tour(self, d.steps, bool(d.example))
+            self._tour.ended.connect(lambda: self._tour_over(back if d.example else ""))
+
+    def _tour_over(self, back: str):
+        self._tour = None
+        if back and Path(back).exists() and is_example(self.doc.project):
+            QTimer.singleShot(0, lambda: self._offer_back(back))
+
+    def _offer_back(self, back: str):
+        if ask(self, "End of the example", f"Go back to {Path(back).stem}, or keep trying things on the example?", "Go back", "Stay here"):
+            self.open_project(back)
+
+    def open_example(self, lang: str = "", captions: bool = True) -> bool:
+        """The practice song, as new each time."""
+        if not self._may_leave():
+            return False
+        self.doc.flush()
+        try:
+            p, info = make_example(lang or self.doc.project.language, captions)
+        except (OSError, MediaError) as e:
+            self.notify(f"The example could not be opened. {e}")
+            return False
+        self.set_phone("")
+        self._show_project(p, info)
+        self.doc.save()
+        self.lyrics.setCurrentIndex(1 if captions else 0)
+        return True
 
     def welcome(self):
         """Shown once, the first time the app is opened."""

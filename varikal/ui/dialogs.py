@@ -21,6 +21,7 @@ from ..media.probe import AUDIO_TYPES, VIDEO_TYPES
 from ..ml import models
 from .chrome import SoftDialog, ask
 from .document import Document
+from .phone_link import PhoneDialog
 from .widgets import Segmented, SoftProgress, button, label, labelled
 
 
@@ -76,8 +77,11 @@ class ExportDialog(SoftDialog):
         self.close_button = button("Close", self.reject)
         self.show_button = button("Show in folder", lambda: reveal(self.saved_to), tip="Open the folder with the finished video")
         self.show_button.hide()
+        self.phone_button = button("Send to phone", lambda: PhoneDialog(self, give=self.saved_to).exec(),
+                                   tip="Scan a code to get the finished video on your phone")
+        self.phone_button.hide()
         self.go = button("Save video", self._start, primary=True, tip="Burn the captions in and save")
-        for b in (self.close_button, self.show_button, self.go):
+        for b in (self.close_button, self.show_button, self.phone_button, self.go):
             row.addWidget(b)
         col.addLayout(row)
         self._custom = False
@@ -136,6 +140,7 @@ class ExportDialog(SoftDialog):
         self.bar.setVisible(on)
         self.close_button.setText("Stop" if on else "Close")
         self.show_button.setVisible(False)
+        self.phone_button.setVisible(False)
 
     def _progress(self, f: float, text: str):
         self.bar.setValue(round(f * 1000))
@@ -146,6 +151,7 @@ class ExportDialog(SoftDialog):
         self._busy(False)
         self.go.setText("Save video")
         self.show_button.show()
+        self.phone_button.setVisible(self.quality() != "lossless")      # phones cannot open those
         self.status.setText(f"Saved {Path(path).name}, {Path(path).stat().st_size / 2**20:.0f} MB.")
 
     def _failed(self, why: str):

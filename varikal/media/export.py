@@ -22,7 +22,7 @@ from PySide6.QtCore import QRectF, QThread, Signal
 from PySide6.QtGui import QImage, QPainter
 
 from ..core.model import Project
-from ..render.captions import CaptionPainter, frame_state
+from ..render.captions import CaptionPainter
 from . import audio, effects, grade, loudness, mix
 from .ffmpeg import ffmpeg_path, popen_flags, run
 from .pieces import info_of, settle
@@ -120,10 +120,7 @@ def video_args(info: MediaInfo, opts: ExportOptions, enc_fmt: str) -> list[str]:
 
 def caption_area(project: Project, painter: CaptionPainter, w: int, h: int) -> tuple[int, int, int, int]:
     """The smallest even-aligned rectangle holding every caption."""
-    box = QRectF()
-    for c in project.cues:
-        box = box.united(painter.ink_rect(c, project.style.merged(c.style), w, h))
-    box = box.intersected(QRectF(0, 0, w, h))
+    box = painter.whole_area(project, w, h).intersected(QRectF(0, 0, w, h))
     if box.isEmpty():
         return 0, 0, min(16, w), min(16, h)
     x, y = floor(box.left() / 2) * 2, floor(box.top() / 2) * 2
@@ -352,20 +349,19 @@ def _joined(p: Project, info: MediaInfo, start: float, end: float, canvas: tuple
 def _strips(project, painter, total, fps, rate, w, h, area, start=0.0):
     """Yield one RGBA caption strip per frame, redrawing only when it changes."""
     ox, oy, ow, oh = area
-    styles = {c.id: project.style.merged(c.style) for c in project.cues}
     last, data = None, b""
     for n in range(total):
         t = start + n / fps * rate
-        states = [(c, frame_state(c, styles[c.id], t)) for c in project.cues_at(t)]
-        key = tuple((c.id, s) for c, s in states)
+        states = painter.scene(project, t, w, h)
+        key = tuple((c.id, s) for c, _, s in states)
         if key != last:
             img = QImage(ow, oh, QImage.Format.Format_ARGB32_Premultiplied)
             img.fill(0)
             if states:
                 p = QPainter(img)
                 p.translate(-ox, -oy)
-                for c, s in states:
-                    painter.paint(p, c, styles[c.id], t, w, h, s)
+                for c, style, s in states:
+                    painter.paint(p, c, style, t, w, h, s)
                 p.end()
             straight = img.convertToFormat(QImage.Format.Format_RGBA8888)  # must outlive constBits()
             data = bytes(straight.constBits())

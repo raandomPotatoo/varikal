@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Send to Varikal</title><link rel="stylesheet" href="page.css"><main>
+<h1>Send a video to Varikal</h1>
+<div class="card"><ol>
+<li>Film yourself singing with this phone's own camera app. Leave its sound on: Varikal uses it to line up the picture.</li>
+<li>Come back to this page.</li>
+<li>Choose the video below. It goes straight to your computer.</li></ol></div>
+<label class="go" id="pick" for="file">Choose the video</label>
+<input id="file" type="file" accept="video/*" hidden>
+<div class="card" id="state" hidden><p id="text">Getting the video ready…</p><div class="bar" style="margin-top:12px"><i id="bar"></i></div></div>
+<p id="tip" hidden>On an iPhone, a video chosen from Photos may be made smaller first. For the full quality, save it to Files and choose it from there.</p>
+</main><script src="common.js"></script><script>
+if (/iPhone|iPad/.test(navigator.userAgent)) $("tip").hidden = false;
+setInterval(() => fetch("time").catch(() => {}), 3000);
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  const x = new XMLHttpRequest(), name = /\.\w+$/.test(f.name) ? f.name : f.name + (f.type.includes("quicktime") ? ".mov" : ".mp4");
+  const over = text => { $("text").textContent = text; $("pick").hidden = false; $("pick").textContent = "Choose another video"; $("file").value = ""; };
+  $("state").hidden = false; $("pick").hidden = true; awake();
+  x.upload.onprogress = e => { $("bar").style.width = 100 * e.loaded / e.total + "%"; $("text").textContent = `Sending, ${Math.round(100 * e.loaded / e.total)} %. Keep this page open.`; };
+  x.onload = () => over(x.status === 200 ? "Sent. Look at your computer." : x.responseText || "That did not work. Try again.");
+  x.onerror = () => over("The connection was lost. Try again.");
+  x.open("POST", "clip?name=" + encodeURIComponent(name)); x.send(f);
+};
+</script></html>

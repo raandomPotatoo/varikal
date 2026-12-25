@@ -196,9 +196,9 @@ class Inspector(QWidget):
         self._group(g)
 
     # --- binding helpers ----------------------------------------------------
-    def _bind(self, form: Form, key: str, widget, wrap: str = ""):
+    def _bind(self, form: Form, key: str, widget, wrap: str = "", whole: bool = False):
         self._style[key] = widget
-        widget.changed.connect(lambda v, k=key: self.doc.set_style({k: v}))
+        widget.changed.connect(lambda v, k=key: self.doc.set_style({k: v}, whole=whole))
         form.add(labelled(wrap, widget) if wrap else widget)
         return widget
 
@@ -362,6 +362,8 @@ class Inspector(QWidget):
             self.enter.setCurrentIndex(self.enter.findData(s.enter))
             self.leave.setCurrentIndex(self.leave.findData(s.leave))
         self._style["word_box_color"].setVisible(s.karaoke == "box")
+        for key in ("around", "dim"):
+            self._style[key].setEnabled(s.lines == "scroll")
 
     # --- motion -------------------------------------------------------------
     def _motion(self) -> QWidget:
@@ -374,6 +376,13 @@ class Inspector(QWidget):
             "pop": ("Pop", "The word grows for a moment"), "reveal": ("Appear", "Words show up as they are sung")})
         self._bind(f, "karaoke", w)
         self._bind(f, "word_box_color", ColorRow("Marker colour", True, "Colour of the box that follows the voice"))
+
+        f.heading("Lines on screen")
+        self._bind(f, "lines", Segmented({"one": "One at a time", "scroll": "Scroll with the song"}, {
+            "one": "Each caption takes the place of the one before",
+            "scroll": "Several lines move up as the song goes on, like in a karaoke bar.\nThis is always for all captions."}), whole=True)
+        self._bind(f, "around", SliderRow("Lines around", 0, 3, 1, "", 1, tip="In a scroll: how many lines show before and after the one being sung"), whole=True)
+        self._bind(f, "dim", SliderRow("Their strength", 10, 100, 5, " %", 45, tip="In a scroll: how clearly the other lines show"), whole=True)
 
         f.heading("Captions coming and going")
         self.enter, self.leave = QComboBox(), QComboBox()

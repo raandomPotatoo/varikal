@@ -69,7 +69,7 @@ class RecordDialog(SoftDialog):
         super().__init__(title, parent)
         self.doc, self.player, self.rec = doc, player, None
         self.setMinimumWidth(500)
-        col = self.body
+        col = self._column()
         self.has_video = doc.media is not None
         self.intro = label("Your singing is recorded from the playhead and added as its own sound. Wear headphones, "
                             "or the microphone will also pick up the speakers." if self.has_video else
@@ -103,13 +103,17 @@ class RecordDialog(SoftDialog):
         self.go = button("Record", self._toggle, primary=True, tip=f"Starts after a count of {COUNT_IN}. Press again to stop")
         row.addWidget(self.close_button)
         row.addWidget(self.go)
-        col.addLayout(row)
+        self.body.addLayout(row)
         self.state = "idle"         # idle | count | on
         self._tick = QTimer(self, interval=40)
         self._tick.timeout.connect(self._show)
         self._spare = projects_dir() / ".level check.wav"
         player.playing_changed.connect(self._player_stopped)
         self._find(False)
+
+    def _column(self):
+        """Where the controls go."""
+        return self.body
 
     def _more(self, col):
         """Room for further controls, under the microphone."""
@@ -216,7 +220,7 @@ class RecordDialog(SoftDialog):
             self.taken.emit(str(rec.path), offset)
             if self.mute_old.isChecked():
                 for s in list(self.doc.project.sounds):
-                    if not s.path and not s.muted:
+                    if (not s.extra or s.name == "Singer") and not s.backing and not s.muted:
                         self.doc.set_sound(s.track, "Mute sound", muted=True)
             loud = " It was too loud in places; turn the microphone down for the next one." if rec.clipped else ""
             self.status.setText(f"Added a recording of {length:.0f} seconds.{loud} "

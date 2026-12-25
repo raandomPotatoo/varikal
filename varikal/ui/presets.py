@@ -2,6 +2,8 @@
 
 PRESETS: dict[str, dict] = {
     "Turmeric": {},
+    "Karaoke": dict(font="Poppins", weight=700, size=7.4, karaoke="fill", color="#FFFFFF", active_color="#FFD23F",
+                    sung_color="#FFD23F", outline=4, shadow=3, shadow_blur=16, lines="scroll", around=1, y=0.5),
     "Reel bold": dict(font="Anton", weight=400, size=10.5, case="upper", karaoke="word", color="#FFFFFF",
                       active_color="#FFE14A", sung_color="#FFFFFF", outline=7, shadow=4, letter_spacing=1),
     "Marker": dict(font="Poppins", weight=800, karaoke="box", active_color="#FFFFFF", sung_color="#FFFFFF",
@@ -21,4 +23,4 @@ PRESETS: dict[str, dict] = {
 }
 
 # A preset changes the look but never where the caption sits, unless it says so.
-KEEP = ("x", "y", "width", "align")
+KEEP = ("x", "y", "width", "align", "lines", "around", "dim")

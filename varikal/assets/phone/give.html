@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>From Varikal</title><link rel="stylesheet" href="page.css"><main>
+<h1>Your video is ready</h1>
+<video class="big" id="v" controls playsinline preload="metadata"></video>
+<a class="go" id="save">Save to this phone</a>
+<div class="card"><ol id="ios" hidden>
+<li>Press Save, then Download. Safari puts the video in Files.</li>
+<li>Open it from the arrow in Safari's address bar, press Share, then Save Video.</li>
+<li>Open Instagram or YouTube, press + and choose it.</li></ol>
+<ol id="other" hidden><li>Press Save. The video goes to Downloads and shows up in your gallery.</li>
+<li>Open Instagram or YouTube, press + and choose it.</li></ol></div>
+<div class="card" id="words" hidden><p style="white-space:pre-wrap;color:var(--text)" id="text"></p></div>
+<button class="go" id="copy" hidden>Copy the title and description</button>
+</main><script src="common.js"></script><script>
+$(/iPhone|iPad/.test(navigator.userAgent) ? "ios" : "other").hidden = false;
+fetch("about").then(r => r.json()).then(a => {
+  const at = "video/" + encodeURIComponent(a.name);
+  $("v").src = at; $("save").href = at + "?save=1"; $("save").download = a.name;
+  $("save").textContent = `Save to this phone (${Math.max(1, Math.round(a.size / 1048576))} MB)`;
+  if (a.text) { $("text").textContent = a.text; $("words").hidden = $("copy").hidden = false; }
+});
+$("copy").onclick = () => {           // the newer way to copy needs an encrypted page
+  const t = document.createElement("textarea");
+  t.value = $("text").textContent; document.body.append(t); t.select(); t.setSelectionRange(0, 99999);
+  $("copy").textContent = document.execCommand("copy") ? "Copied" : "Hold the text above to copy it"; t.remove();
+};
+</script></html>

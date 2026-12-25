@@ -85,7 +85,7 @@ class TitleBar(_DragArea):
         self.name.setMinimumWidth(40)
         self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.theme_button = RoundButton("moon", "Dark mode", window.toggle_dark)
-        self.help_button = RoundButton("help", "Tutorial\nShort tours of each part of the app", window.open_help)
+        self.help_button = RoundButton("help", "Help\nStep-by-step guides, with an example for each", window.open_help)
         row.addWidget(mark)
         row.addSpacing(6)
         row.addWidget(self.menus, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -166,12 +166,20 @@ class SoftDialog(QDialog):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             if closable:
                 row.addWidget(RoundButton("close", "Close", self.reject, warm=True))
+        self._head = row
         outer.addWidget(head)
         inner = QWidget()
         self.body = QVBoxLayout(inner)
         self.body.setContentsMargins(22, 10, 22, 18)
         self.body.setSpacing(10)
         outer.addWidget(inner, 1)
+
+    def add_help(self, topic: str):
+        """A question mark that opens the steps for this window. ``topic`` is the name of a guide."""
+        def show():
+            from .tour import HelpDialog
+            HelpDialog(self.parentWidget(), topic=topic, only=True).exec()
+        self._head.insertWidget(1, RoundButton("help", f"How this works, step by step\n{topic}", show))
 
     def showEvent(self, e):
         super().showEvent(e)

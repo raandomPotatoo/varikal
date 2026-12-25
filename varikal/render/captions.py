@@ -6,14 +6,15 @@ what is on screen. Export compares states to skip redrawing identical frames.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPainterPathStroker,
                            QTransform)
 
-from ..core.model import Cue, Style
+from ..core.model import Cue, Project, Style
 
 FADE = 0.08  # seconds for a word's colour to change
 
@@ -50,11 +51,40 @@ class CueState:
     rise: float                      # share of the type size
     words: tuple[WordState, ...]
     box: tuple[float, float, float] | None   # from word, to word, progress
+    down: float = 0.0                # moved down by this many pixels, in a scroll
 
 
 def _ease(x: float) -> float:
     x = min(1.0, max(0.0, x))
     return 1 - (1 - x) ** 3
+
+
+SCROLL = 0.45           # seconds for the lines to move up by one
+PAUSE = 7.0             # with a longer break in the singing, the lines leave the screen
+LEAD = 2.5              # and come back this many seconds before it goes on
+
+
+def scroll_at(cues: list[Cue], t: float) -> tuple[float, float]:
+    """Where a scroll of lyrics is at ``t``: which line is in the middle, as a number that slides, and its opacity."""
+    if not cues:
+        return 0.0, 0.0
+    i = max(0, bisect_right(cues, t, key=lambda c: c.start) - 1)
+    seen = min(1.0, max(0.0, (t - cues[i].start + LEAD) / 0.5)) if i == 0 else 1.0
+    if i + 1 == len(cues):
+        return float(i), min(seen, max(0.0, 1 - (t - cues[i].end - 1.0) / 0.5) if t > cues[i].end + 1.0 else 1.0)
+    here, after = cues[i], cues[i + 1]
+    if after.start - here.end > PAUSE:          # out, on to the next line unseen, and back in
+        if t < after.start - LEAD - 0.5:
+            return float(i), min(seen, max(0.0, min(1.0, 1 - (t - here.end - 1.0) / 0.5)))
+        return float(i + 1), min(1.0, max(0.0, (t - after.start + LEAD) / 0.5))
+    move = min(SCROLL, (after.start - here.start) * 0.6)
+    k = (t - after.start + move) / move if move > 0 else 0.0
+    return i + (_glide(k) if k > 0 else 0.0), seen
+
+
+def _glide(x: float) -> float:
+    x = min(1.0, max(0.0, x))
+    return x * x * (3 - 2 * x)
 
 
 def frame_state(cue: Cue, style: Style, t: float) -> CueState:
@@ -217,6 +247,65 @@ class CaptionPainter:
                                    Qt.AspectRatioMode.IgnoreAspectRatio, smooth)
         layout.shadow_at = area.topLeft() + QPointF(0, s.shadow / 100 * layout.em)
 
+    # --- what is on screen ------------------------------------------------
+    def scene(self, project: Project, t: float, w: int, h: int, cues: list[Cue] | None = None) -> list[tuple[Cue, Style, CueState]]:
+        """Every caption to paint at ``t``. The preview and the saved video both ask here."""
+        look = lambda c: project.style.merged(c.style)
+        if project.style.lines != "scroll" or cues is not None:
+            return [(c, s, frame_state(c, s, t)) for c in (project.cues_at(t) if cues is None else cues) for s in [look(c)]]
+        cues = project.cues
+        at, seen = scroll_at(cues, t)
+        if seen <= 0:
+            return []
+        around, dim, i = int(project.style.around), project.style.dim / 100, int(at)
+        first, last = max(0, i - around - 1), min(len(cues) - 1, i + around + 2)
+        styles = {k: self._in_scroll(look(cues[k])) for k in range(first, last + 1)}
+        places = self._places(cues, styles, first, last, w, h)
+        middle = places[i] + ((places[i + 1] - places[i]) * (at - i) if i < last else 0.0)
+        out = []
+        for k in range(first, last + 1):
+            far = abs(k - at)
+            shown = 1 - (1 - dim) * far if far <= 1 else dim * max(0.0, 1 - max(0.0, far - around))
+            if around == 0:
+                shown = max(0.0, 1 - far)
+            if shown <= 0.004:
+                continue
+            st = frame_state(cues[k], styles[k], t)
+            out.append((cues[k], styles[k], replace(
+                st, opacity=round(shown * seen, 3), scale=round(1 - 0.14 * min(1.0, far), 3), rise=0.0,
+                box=st.box if t < cues[k].end + 0.1 else None, down=round((places[k] - middle) * 2) / 2)))
+        return out
+
+    @staticmethod
+    def _in_scroll(s: Style) -> Style:
+        """Lines come and go by scrolling, and waiting words must be readable."""
+        return replace(s, enter="none", leave="none", karaoke="word" if s.karaoke == "reveal" else s.karaoke)
+
+    def _places(self, cues, styles, first: int, last: int, w: int, h: int) -> dict[int, float]:
+        """How far down each line's middle is, counted from the first of them."""
+        out, y, before = {}, 0.0, 0.0
+        for k in range(first, last + 1):
+            lay = self.layout(cues[k], styles[k], w, h)
+            half = lay.rect.height() / 2 + lay.em * 0.18
+            y += before + half if k > first else 0.0
+            out[k], before = y, half
+        return out
+
+    def whole_area(self, project: Project, w: int, h: int) -> QRectF:
+        """Everything the captions could ever touch."""
+        area, cues = QRectF(), project.cues
+        if project.style.lines != "scroll":
+            for c in cues:
+                area = area.united(self.ink_rect(c, project.style.merged(c.style), w, h))
+            return area
+        styles = {k: self._in_scroll(project.style.merged(c.style)) for k, c in enumerate(cues)}
+        places, reach = self._places(cues, styles, 0, len(cues) - 1, w, h) if cues else {}, int(project.style.around) + 1
+        for k, c in enumerate(cues):
+            ink = self.ink_rect(c, styles[k], w, h)
+            for j in (max(0, k - reach), min(len(cues) - 1, k + reach)):        # the ends of this line's journey
+                area = area.united(ink.translated(0, places[k] - places[j]))
+        return area
+
     # --- geometry ---------------------------------------------------------
     def block_rect(self, cue: Cue, style: Style, w: int, h: int) -> QRectF:
         """The text block on the frame, for hit-testing and handles."""
@@ -239,7 +328,7 @@ class CaptionPainter:
         lay = self.layout(cue, style, w, h)
         p.save()
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        p.translate(style.x * w, style.y * h + st.rise * lay.em)
+        p.translate(style.x * w, style.y * h + st.rise * lay.em + st.down)
         p.scale(st.scale, st.scale)
         p.setOpacity(st.opacity)
         p.setPen(Qt.PenStyle.NoPen)

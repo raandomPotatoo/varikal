@@ -1,7 +1,7 @@
-"""Get a video ready for YouTube, as a normal video or a Short.
+"""Get a video ready for YouTube or Instagram.
 
-Uploading itself happens on YouTube's own page. Doing it from here would need
-a Google developer key inside the app and the user's password-level access.
+Posting itself happens on their own pages, or in their apps on the phone. Doing
+it from here would need a developer key and access to the user's account.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from ..media.export import ExportOptions, ExportThread
 from ..media.loudness import YOUTUBE
 from .chrome import SoftDialog
 from .dialogs import reveal
+from .phone_link import PhoneDialog
 from .preview import paint_camera, paint_phone, phone_glass, phone_in
 from .widgets import NoScrollSpin, Segmented, SoftProgress, button, label, labelled
 
@@ -26,7 +27,10 @@ SHORT_LIMIT = 180.0          # seconds, for upright or square videos
 CLAIM_LIMIT = 60.0           # a longer Short with a copyright claim is blocked
 TITLE_LIMIT, TEXT_LIMIT, TAG_LIMIT = 100, 5000, 500
 UPLOAD_PAGE = "https://www.youtube.com/upload"
-KINDS = {"long": "Normal video", "short": "Short"}
+REELS_PAGE = "https://www.instagram.com/"
+REEL_LIMIT = 180.0           # longer ones can be posted but are not shown to people who do not follow you
+NAMES = {"long": "youtube", "short": "youtube short", "reel": "reel"}      # goes into the file name
+KINDS = {"long": "YouTube video", "short": "YouTube Short", "reel": "Instagram Reel"}
 
 
 def checks(kind: str, canvas: tuple[int, int], seconds: float) -> list[tuple[bool, str]]:
@@ -41,6 +45,10 @@ def checks(kind: str, canvas: tuple[int, int], seconds: float) -> list[tuple[boo
         if CLAIM_LIMIT < seconds <= SHORT_LIMIT:
             out.append((False, "Over 1 minute, YouTube blocks a Short that gets a copyright claim. "
                                "For a song you do not own, keep it under 1 minute or upload it as a normal video."))
+    elif kind == "reel":
+        out.append((w * 16 == h * 9, "The shape fills the screen." if w * 16 == h * 9 else "A Reel looks best at 9:16. Choose it below."))
+        out.append((seconds <= REEL_LIMIT, f"{seconds:.0f} seconds fits." if seconds <= REEL_LIMIT else
+                    f"{seconds:.0f} seconds is long. Instagram shows Reels of up to 3 minutes to new people."))
     else:
         out.append((w > h or seconds > SHORT_LIMIT, "This will be a normal video." if w > h or seconds > SHORT_LIMIT else
                     "Upright or square videos of up to 3 minutes always become Shorts. Choose 16:9 below for a normal video."))
@@ -54,7 +62,7 @@ def draft(kind: str, name: str, language: str, cues: list[Cue]) -> tuple[str, st
     first = cues[0].text.replace("\n", " ") if cues else ""
     title = f"{name} | {lang} lyrics in English letters"[:TITLE_LIMIT]
     tags = [f"{lang.lower()} song", f"{lang.lower()} lyrics", f"{mix} lyrics", "lyrics video"]
-    marks = f"#{lang.lower()}song #{mix} #lyrics" + (" #shorts" if kind == "short" else "")
+    marks = f"#{lang.lower()}song #{mix} #lyrics" + {"short": " #shorts", "reel": " #reels"}.get(kind, "")
     lines = [c.text.replace("\n", " ") for c in cues]
     words = "\n".join(lines) if kind == "long" else first
     text = f"{name}, sung in {lang} with the words in English letters.\n\n" + (f"Lyrics:\n{words}\n\n" if words else "") + marks
@@ -90,12 +98,14 @@ class Sketch(QWidget):
 
 class YouTubeDialog(SoftDialog):
     def __init__(self, doc, player, parent=None):
-        super().__init__("Get ready for YouTube", parent)
+        super().__init__("Publish", parent)
+        self.add_help("Publish")
         self.doc, self.player, self.thread_, self.saved_to = doc, player, None, ""
         self.setMinimumSize(620, 700)
         col = self.body
         self.kind = Segmented(KINDS, {"long": "A wide video, or any video over 3 minutes",
-                                      "short": "Upright or square, up to 3 minutes, shown in the Shorts feed"})
+                                      "short": "Upright or square, up to 3 minutes, shown in the Shorts feed",
+                                      "reel": "Upright, for Instagram. At most 1080 pixels wide"})
         w, h = doc.canvas
         self.sketch = Sketch(self, parent.preview) if getattr(parent, "preview", None) and doc.media.has_video else None
         self.kind.set("short" if w <= h and doc.length <= SHORT_LIMIT else "long")
@@ -105,7 +115,7 @@ class YouTubeDialog(SoftDialog):
         tabs.addTab(self._video_tab(), "Video")
         tabs.addTab(self._words_tab(), "Title and description")
         tabs.setTabToolTip(0, "Shape, length, quality and loudness")
-        tabs.setTabToolTip(1, "Text to paste into YouTube's upload page")
+        tabs.setTabToolTip(1, "Text to paste when you post the video")
         col.addWidget(tabs, 1)
         self.bar = SoftProgress()
         self.bar.setRange(0, 1000)
@@ -118,9 +128,12 @@ class YouTubeDialog(SoftDialog):
         self.close_button = button("Close", self.reject)
         self.show_button = button("Show file", lambda: reveal(self.saved_to), tip="Open the folder with the finished video")
         self.upload = button("Open YouTube", self._open_page, tip="Copies the title and opens YouTube's upload page in your browser")
-        self.go = button("Make the video", self._start, primary=True, tip="Save a copy with the settings YouTube recommends")
+        self.phone_button = button("Send to phone", self._to_phone, tip="Scan a code to get the finished video and its description on your phone,\n"
+                                                                        "and post it from the app")
+        self.go = button("Make the video", self._start, primary=True, tip="Save a copy with the settings this site handles best")
         self.show_button.hide()
-        for b in (self.close_button, self.show_button, self.upload, self.go):
+        self.phone_button.hide()
+        for b in (self.close_button, self.show_button, self.phone_button, self.upload, self.go):
             row.addWidget(b)
         col.addLayout(row)
         self._kind_changed()
@@ -164,13 +177,13 @@ class YouTubeDialog(SoftDialog):
             row.addWidget(spin, 1)
             row.addWidget(button("Playhead", lambda s=spin: s.setValue(self.player.position()), tip="Use the moment shown in the preview"))
         col.addWidget(labelled("Part", times))
-        self.sharp = QCheckBox("Enlarge for better quality on YouTube")
+        self.sharp = QCheckBox("Enlarge for better quality")
         self.sharp.setChecked(True)
         self.sharp.setToolTip("Saves at 1440 pixels on the shorter side. YouTube tends to give larger uploads a better encoding,\n"
                               "so captions stay crisper. The file is larger and takes longer to make.")
-        self.loud = QCheckBox("Set the loudness for YouTube")
+        self.loud = QCheckBox("Set the loudness")
         self.loud.setChecked(True)
-        self.loud.setToolTip(f"Brings the sound to {YOUTUBE:.0f} LUFS. YouTube turns louder videos down, and quiet ones stay quiet.")
+        self.loud.setToolTip(f"Brings the sound to {YOUTUBE:.0f} LUFS. YouTube and Instagram turn loud videos down, and quiet ones stay quiet.")
         self.srt = QCheckBox("Also save a subtitle file")
         self.srt.setToolTip("Upload it under Subtitles so viewers can search the words and translate them")
         row, left = QHBoxLayout(), QVBoxLayout()
@@ -203,7 +216,7 @@ class YouTubeDialog(SoftDialog):
             row.addStretch(1)
             row.addWidget(count)
             read = field.toPlainText if field is self.text else field.text
-            row.addWidget(button("Copy", lambda read=read, name=name: self._copy(read(), name), tip=f"Copy the {name.lower()} to paste into YouTube"))
+            row.addWidget(button("Copy", lambda read=read, name=name: self._copy(read(), name), tip=f"Copy the {name.lower()} to paste when you post"))
             col.addLayout(row)
             field.setAccessibleName(name)
             field.setToolTip(tip)
@@ -229,7 +242,7 @@ class YouTubeDialog(SoftDialog):
 
     def _kind_changed(self, *_):
         kind, m = self.kind.value(), self.doc.media
-        if kind == "short" and m.width > m.height and self.shape.value() in ("original", "16:9"):
+        if kind in ("short", "reel") and m.width > m.height and self.shape.value() in ("original", "16:9"):
             self.shape.set("9:16")
         if kind == "long" and self.shape.value() in ("9:16", "1:1"):
             self.shape.set("16:9" if m.width <= m.height else "original")
@@ -239,6 +252,12 @@ class YouTubeDialog(SoftDialog):
             self.title.setText(title)
             self.text.setPlainText(text)
             self.tags.setText(tags)
+        reel = kind == "reel"
+        self.sharp.setVisible(not reel)         # Instagram makes everything 1080 wide again
+        self.srt.setVisible(not reel)
+        self.upload.setText("Open Instagram" if reel else "Open YouTube")
+        self.upload.setToolTip("Copies the description and opens Instagram in your browser. Posting from the phone gives you more choices" if reel else
+                               "Copies the title and opens YouTube's upload page in your browser")
         self._check()
 
     def seconds(self) -> float:
@@ -261,7 +280,7 @@ class YouTubeDialog(SoftDialog):
         p = copy.deepcopy(self.doc.project)
         p.frame = self.frame()
         folder = Path(p.path).parent if p.path else Path(p.video).parent
-        out = folder / f"{Path(p.video).stem} youtube{' short' if self.kind.value() == 'short' else ''}.mp4"
+        out = folder / f"{Path(p.video).stem} {NAMES[self.kind.value()]}.mp4"
         if out.exists() and self.go.text() != "Replace file":
             self.status.setText(f"{out.name} already exists.")
             self.go.setText("Replace file")
@@ -269,8 +288,8 @@ class YouTubeDialog(SoftDialog):
         end = None if self.end.value() >= self.hi - 0.05 else self.end.value()
         start = None if self.start.value() <= self.lo + 0.05 else self.start.value()
         self.thread_ = ExportThread(p, ExportOptions(
-            str(out), "youtube", QSettings().value("export/gpu", False, bool), start, end,
-            1440 if self.sharp.isChecked() else 1080, YOUTUBE if self.loud.isChecked() else None), self)
+            str(out), "instagram" if self.kind.value() == "reel" else "youtube", QSettings().value("export/gpu", False, bool), start, end,
+            0 if self.kind.value() == "reel" else 1440 if self.sharp.isChecked() else 1080, YOUTUBE if self.loud.isChecked() else None), self)
         self.thread_.progress.connect(lambda f, t: (self.bar.setValue(round(f * 1000)), self.status.setText(t)))
         self.thread_.finished_ok.connect(self._done)
         self.thread_.failed.connect(self._failed)
@@ -290,7 +309,7 @@ class YouTubeDialog(SoftDialog):
     def _done(self, path: str):
         self.saved_to = path
         extra = ""
-        if self.srt.isChecked():
+        if self.srt.isChecked() and self.kind.value() != "reel":
             cues, rate, start = [], self.doc.project.fx.rate, self.start.value()
             for c in copy.deepcopy(self.doc.project.cues):
                 if c.end > start and c.start < self.end.value():
@@ -301,18 +320,27 @@ class YouTubeDialog(SoftDialog):
             extra = " with its subtitle file"
         self._busy(False)
         self.show_button.show()
-        self.status.setText(f"Saved {Path(path).name}{extra}. Press Open YouTube, drop the file there, then paste the title and description.")
+        self.phone_button.show()
+        self.status.setText(f"Saved {Path(path).name}{extra}. " + (
+            "Press Send to phone and post it from the Instagram app." if self.kind.value() == "reel" else
+            "Press Open YouTube, drop the file there, then paste the title and description. Or send it to your phone."))
 
     def _failed(self, why: str):
         self._busy(False)
         self.status.setText(why or "Stopped. Nothing was saved.")
 
     def _open_page(self):
-        QGuiApplication.clipboard().setText(self.title.text())
-        QDesktopServices.openUrl(QUrl(UPLOAD_PAGE))
+        reel = self.kind.value() == "reel"
+        QGuiApplication.clipboard().setText(self.text.toPlainText() if reel else self.title.text())
+        QDesktopServices.openUrl(QUrl(REELS_PAGE if reel else UPLOAD_PAGE))
         if self.saved_to:
             reveal(self.saved_to)
-        self.status.setText("The title is copied. Drop the video on the page, then paste it.")
+        self.status.setText("The description is copied. Press Create on the page, choose the video, then paste it." if reel else
+                            "The title is copied. Drop the video on the page, then paste it.")
+
+    def _to_phone(self):
+        words = self.text.toPlainText() if self.kind.value() == "reel" else f"{self.title.text()}\n\n{self.text.toPlainText()}"
+        PhoneDialog(self, give=self.saved_to, text=words).exec()
 
     def reject(self):
         if self.thread_ is not None:

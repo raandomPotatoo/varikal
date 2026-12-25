@@ -46,12 +46,14 @@ def _lift(media: str, use_gpu: bool, progress):
     return (stems[model.sources.index("vocals")] * std + mean).cpu(), mix, model.samplerate
 
 
-def backing(media: str, out: str, use_gpu: bool = True, progress=lambda f, m: None) -> str:
-    """Write the song without its singer, for karaoke."""
+def backing(media: str, out: str, use_gpu: bool = True, progress=lambda f, m: None, voice_out: str = "") -> str:
+    """Write the song without its singer, for karaoke, and the singer alone if ``voice_out`` names a file."""
     voice, mix, rate = _lift(media, use_gpu, progress)
-    tmp = f"{out}.part.wav"
-    sf.write(tmp, (mix - voice).numpy().T, rate, subtype="PCM_24")
-    os.replace(tmp, out)
+    for path, sound in ((out, mix - voice), (voice_out, voice)):
+        if path:
+            tmp = f"{path}.part.wav"
+            sf.write(tmp, sound.numpy().T, rate, subtype="PCM_24")
+            os.replace(tmp, path)
     return out
 
 

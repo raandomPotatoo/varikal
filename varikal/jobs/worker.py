@@ -160,7 +160,8 @@ def train(job: dict) -> dict:
 def karaoke(job: dict) -> dict:
     from ..ml.separate import backing
     step = stages(("voice", 1))
-    return {"path": backing(job["video"], job["out"], job["gpu"], step["voice"])}
+    return {"path": backing(job["video"], job["out"], job["gpu"], step["voice"], job.get("voice_out", "")),
+            "voice": job.get("voice_out", "")}
 
 
 def hardware(job: dict) -> dict:

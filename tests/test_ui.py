@@ -318,12 +318,15 @@ def every_page(w):
 
 def dialogs(w):
     from varikal.ui.dialogs import ExportDialog, TrainDialog
+    from varikal.ui.karaoke import KaraokeDialog
+    from varikal.ui.phone_link import PhoneDialog
     from varikal.ui.record_dialog import RecordDialog
     from varikal.ui.setup_dialog import SetupDialog
     from varikal.ui.tour import HelpDialog
     from varikal.ui.youtube import YouTubeDialog
     return [ExportDialog(w.doc, w), TrainDialog(w.doc, w.lyrics.job_options(), w), YouTubeDialog(w.doc, w.player, w),
-            RecordDialog(w.doc, w.player, w), HelpDialog(w), SetupDialog(w)]
+            RecordDialog(w.doc, w.player, w), HelpDialog(w), SetupDialog(w), PhoneDialog(w),
+            KaraokeDialog(w.doc, w.player, w._listen_to, lambda: None, w)]
 
 
 def test_side_panels_are_never_cut_off(window):
@@ -533,15 +536,17 @@ def test_a_recording_becomes_a_clip(window, monkeypatch, tmp_path):
 
 
 def test_tour_walks_and_skips(window):
-    from varikal.ui.tour import Tour, chapters
-    for name, (_, steps) in chapters(window).items():
+    from varikal.ui.guides import guides
+    from varikal.ui.tour import Tour
+    for name, g in guides(window).items():
+        steps = g.steps
         tour = Tour(window, steps)
         for i in range(len(steps)):
             assert tour.i == i and tour.rect().contains(tour.card.geometry()), (name, i)
             assert not tour.hole.isNull(), f"{name}: step {i + 1} points at nothing"
             tour.go(1)
     left = []
-    tour = Tour(window, chapters(window)["Colour"][1])
+    tour = Tour(window, guides(window)["Colour and shape"].steps)
     tour.ended.connect(lambda: left.append(True))
     tour.skip.click()
     assert left

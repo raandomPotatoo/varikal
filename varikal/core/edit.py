@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from copy import copy, deepcopy
 
-from .model import MIN_WORD, Cue, Piece, Project, new_id
+from .model import MIN_WORD, Cue, Piece, Project, Shot, new_id
 
 E = 1e-3            # times closer than this are the same moment
 SHORTEST = 0.1      # seconds; anything smaller cannot be grabbed or seen
@@ -541,3 +541,31 @@ def insert(p: Project, new: list[Piece], t: float | None = None):
     _put(p, p.tracks())
     p.linked = True
     p.sort()
+
+
+def lay_over(p: Project, shot: Shot) -> bool:
+    """Put a new picture where it belongs in time, in place of what was seen there.
+
+    When nothing of the old picture is left, the new file becomes the
+    project's own video, so the finished video takes its size and shape from
+    it. Returns whether that happened.
+    """
+    left = []
+    for x in p.shots:
+        if x.stop <= shot.offset + E or x.offset >= shot.stop - E:
+            left.append(x)
+            continue
+        after = _tail(copy(x), shot.stop) if x.stop > shot.stop + SHORTEST else None
+        if x.offset < shot.offset - SHORTEST:
+            _head(x, shot.offset)
+            left.append(x)
+        if after:
+            left.append(after)
+    p.shots = sorted([*left, shot], key=lambda x: x.offset)
+    if left:
+        return False
+    for x in p.pieces():            # what came from the old video now has to say so
+        if not x.path:
+            x.path = p.video
+    p.video, shot.path = shot.path, ""
+    return True

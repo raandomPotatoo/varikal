@@ -8,7 +8,7 @@ Everything runs on your computer. The internet is used only to download the spee
 
 ## Install
 
-**Windows 10 or 11:** run `Varikal-Setup-1.3.1.exe`. Python is included and no administrator password is needed.
+**Windows 10 or 11:** run `Varikal-Setup-1.4.0.exe`. Python is included and no administrator password is needed.
 The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
 (about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.
@@ -90,22 +90,46 @@ Noise removal suits steady noise such as fans and hiss. It cannot remove another
 
 1. Open a video or song and time its lyrics, then press **Karaoke** (**Ctrl + K**).
 2. Choose the microphone and headphones. **Test** plays a short sound in the headphones.
-3. **Add a track** from a file, or use **Remove singer** to make one from the song. That needs the speech tools.
-4. Press **Record** and sing. The lyrics fill with colour, and only the music plays in the headphones.
+3. **Add** a karaoke track from a file, or use **Remove singer** to make one from the song. That needs the speech tools.
+4. Press **Record** and sing. The lyrics scroll and fill with colour, and only the music plays in the headphones.
 
 Each take is added in step, cleaned and given some room. Use wired headphones if you can: wireless ones play late, which
 *Voice timing* corrects. You do not hear your own voice through the headphones while recording.
+
+**Sound > Separate singer and music** makes two tracks from a song, so either one can be silenced. A faint trace of the singer can stay.
+
+### Film with your phone
+
+The phone and the computer must be on the same Wi-Fi. Nothing is installed on the phone and the video does not go through the internet.
+
+- **Phone camera:** scan the code in the Karaoke window. The phone warns that the page is not private, because the computer made its own
+  certificate; go on to the page and allow the camera. **Record** on the computer then starts the phone too. The lyrics scroll on both.
+  Afterwards the phone's video is lined up with your voice and becomes the picture.
+- **Phone's own app:** film with the normal camera app, then send the clip through the page. No warning, and the best picture your phone can make.
+- **File > Get a video from your phone** does the same for any video.
+
+The first time, Windows asks whether Varikal may use the network: allow *private networks*.
+
+## Scrolling lyrics
+
+**Captions > Motion > Scroll with the song** shows the lines before and after the one being sung and moves them up in time.
+The look called *Karaoke* sets it up in one press.
 
 ## Colour, curves and shape
 
 Right-click the picture for brightness, contrast, warmth, RGB curves, vignette, ready-made looks and video shape.
 The preview uses the same filters as the saved video. **Ctrl + P** shows it on a phone, upright and then sideways.
 
-## YouTube
+## Publish
 
-**YouTube** checks length and shape for a normal video or a Short, sets the loudness to -14 LUFS, can enlarge the picture and
-writes a title, description and tags to edit. It then opens YouTube's upload page. It does not upload by itself: that needs
-a Google developer key and access to your channel.
+**Publish** makes the right file for a YouTube video, a YouTube Short or an Instagram Reel. It checks length and shape, sets the loudness
+to -14 LUFS, and writes a title, description and tags to edit. Then either open the site's upload page, or press **Send to phone**, scan the
+code and post it from the app. Varikal does not post by itself: that needs a developer key and access to your account.
+
+## Help and examples
+
+**F1** opens step-by-step guides. **Show me where** points at each control. **Try it on the example** opens a short practice song in
+Malayalam, Tamil or Hindi and does each step for you, one at a time. Your own project is saved and comes back afterwards.
 
 ## Editing the timing in a text editor
 
@@ -161,8 +185,8 @@ Training the Tiny model on 71 short Hindi clips took it from 48% to 26% on clips
 | R | Record |
 | Ctrl + K | Karaoke |
 | Ctrl + P | See it on a phone |
-| Ctrl + U | YouTube |
-| F1 | Tutorial |
+| Ctrl + U | Publish |
+| F1 | Help and examples |
 | Ctrl + wheel | Zoom the timeline |
 | Shift + Z | Show the whole song |
 | Alt while dragging | No snapping in the preview |

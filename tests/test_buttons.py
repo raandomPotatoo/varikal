@@ -168,7 +168,7 @@ def test_every_button_on_the_play_bar_does_something(window, monkeypatch):
 
 def test_every_button_in_the_dialogs_does_something(window, monkeypatch):
     from varikal.media import recorder
-    from varikal.ui import dialogs, karaoke, youtube
+    from varikal.ui import dialogs, karaoke, phone_link, youtube
     from varikal.ui.record_dialog import RecordDialog
     from varikal.ui.setup_dialog import SetupDialog
     from varikal.ui.tour import HelpDialog
@@ -184,6 +184,7 @@ def test_every_button_in_the_dialogs_does_something(window, monkeypatch):
         "record": lambda: RecordDialog(w.doc, w.player, w), "help": lambda: HelpDialog(w), "setup": lambda: SetupDialog(w),
         "train": lambda: dialogs.TrainDialog(w.doc, w.lyrics.job_options(), w),
         "karaoke": lambda: karaoke.KaraokeDialog(w.doc, w.player, w._listen_to, lambda: see.w.doc.notice.emit("set up"), w)}
+    made["phone"] = lambda: phone_link.PhoneDialog(w)
     slow = {"Make the video", "Save video", "Save", "Train", "Start training", "Download", "Set up", "Install"}
     dead = {}
     for name, make in made.items():

@@ -1,0 +1,137 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Varikal camera</title><link rel="stylesheet" href="page.css"><style>
+#stage{position:fixed;inset:0;background:#05060A;overflow:hidden;color:#fff}
+#v{width:100%;height:100%;object-fit:cover}#v.flip{transform:scaleX(-1)}
+#words{position:absolute;left:0;right:0;top:0;height:46%;padding-top:env(safe-area-inset-top);overflow:hidden;text-align:center;
+ background:linear-gradient(#000c,#0007 75%,#0000)}
+#roll{position:absolute;left:14px;right:14px;top:40%;will-change:transform}
+.line{padding:7px 0;font-weight:600;font-size:25px;line-height:1.25;opacity:.45;text-shadow:0 1px 4px #000}
+.line.now{opacity:1}.line span{color:#fff}
+.line span i{font-style:normal;background:linear-gradient(90deg,#FFC83D 50%,#fff 50%) 100% 0/200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+#foot{position:absolute;left:0;right:0;bottom:0;padding:16px 18px calc(18px + env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-between;gap:12px;background:linear-gradient(#0000,#000b)}
+#foot button{border:0;border-radius:14px;padding:13px 16px;font-weight:600;font-size:15px;font-family:inherit;color:#fff;background:#0009}
+#state{flex:1;text-align:center;font-weight:600}
+#count{position:absolute;inset:0;display:grid;place-items:center;font-weight:800;font-size:130px;line-height:1;text-shadow:0 4px 30px #000}
+.on::before{content:"";display:inline-block;width:12px;height:12px;border-radius:50%;background:#FF4B5C;margin-right:8px}
+</style>
+<main id="hello"><h1>Use this phone as the camera</h1>
+<div class="card"><ol><li>Put the phone on a stand, where it can see you.</li><li>Press the button and allow the camera and the microphone.</li>
+<li>Press Record in Varikal. The phone starts and stops by itself.</li></ol></div>
+<p>The microphone is only used to line up the picture with your singing. The video goes to your computer over your own network, not through the internet.</p>
+<button class="go" id="start">Turn on the camera</button><p id="why"></p></main>
+<div id="stage" hidden><video id="v" muted playsinline autoplay></video>
+<div id="words"><div id="roll"></div></div><div id="count"></div>
+<div id="foot"><button id="flip">Other camera</button><span id="state">Ready</span><button id="hide">Hide words</button></div></div>
+<script src="common.js"></script><script>
+let stream, front = true, shift = 0, best = 1e9, rec = null, song = null, countTo = 0, lines = [], shown = -1, busy = Promise.resolve();
+const now = () => performance.now() / 1000 + shift;               // the computer's clock
+async function clock() {                                          // the quickest answer has the truest time in it
+  for (let i = 0; i < 8; i++) {
+    const a = performance.now() / 1000;
+    try { const t = (await (await fetch("time")).json()).now, b = performance.now() / 1000;
+      if (b - a < best) { best = b - a; shift = t - (a + b) / 2; } } catch (e) {}
+    await sleep(60);
+  }
+  best *= 1.5;                                                    // clocks drift, so later measurements may win
+}
+async function camera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: {facingMode: front ? "user" : "environment", width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 30}},
+    audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
+  $("v").srcObject = stream; $("v").className = front ? "flip" : "";
+  await $("v").play().catch(() => {});
+}
+$("start").onclick = async () => {
+  if (!navigator.mediaDevices || !window.MediaRecorder) { $("why").textContent = "This browser cannot film. Use Safari on an iPhone or Chrome on Android, or choose Phone's own app in Varikal."; return; }
+  try { await camera(); } catch (e) {
+    $("why").textContent = "The camera was not allowed. Allow the camera and microphone for this page in the browser's settings, then press again.";
+    say("problem", {value: "The phone did not allow its camera. Allow it there and try again."}); return;
+  }
+  $("hello").hidden = true; $("stage").hidden = false; awake();
+  await clock(); await words(); say("ready"); listen(); peek(); requestAnimationFrame(draw);
+  setInterval(() => { if (!rec) clock(); }, 20000);
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && stream) awake(); });
+$("flip").onclick = async () => { if (rec) return; front = !front; try { await camera(); } catch (e) { front = !front; await camera().catch(() => {}); } };
+$("hide").onclick = () => { const h = $("words"); h.hidden = !h.hidden; $("hide").textContent = h.hidden ? "Show words" : "Hide words"; };
+async function words() {
+  try { lines = (await (await fetch("lyrics")).json()).lines; } catch (e) { return; }
+  $("roll").replaceChildren(...lines.map(l => {
+    const d = document.createElement("div"); d.className = "line";
+    l.words.forEach((w, i) => { const s = document.createElement("span"), t = document.createElement("i"); t.textContent = w[0]; s.append(t); d.append(i ? " " : "", s); });
+    return d; })); shown = -1;
+}
+async function listen() {                                         // orders from the computer
+  let n = 0;
+  for (;;) {
+    let m;
+    try { m = await (await fetch("next?after=" + n)).json(); } catch (e) { $("state").textContent = "Looking for the computer…"; await sleep(700); continue; }
+    if (m.n === n) { if (m.do === "bye") { done(); return; } if (!rec && !$("state").dataset.keep) $("state").textContent = "Ready"; continue; }
+    n = m.n;
+    if (m.do === "film") { film(m); }
+    else if (m.do === "roll") { song = {pos: m.pos, at: m.at}; countTo = 0; }
+    else if (m.do === "stop") { song = null; countTo = 0; stop(m.keep); }
+    else if (m.do === "words") { await words(); }
+  }
+}
+function done() { if (stream) stream.getTracks().forEach(t => t.stop()); $("stage").hidden = true; $("hello").hidden = false;
+  $("hello").innerHTML = "<h1>All done</h1><p>You can close this page.</p>"; }
+function film(m) {
+  countTo = m.at; song = null;
+  const type = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4", "video/webm;codecs=h264,opus", "video/webm;codecs=vp9,opus", "video/webm"].find(t => MediaRecorder.isTypeSupported(t));
+  const r = new MediaRecorder(stream, {...(type ? {mimeType: type} : {}), videoBitsPerSecond: 14e6, audioBitsPerSecond: 160000});
+  const one = {r, take: m.take, n: 0, began: now(), keep: true, lost: false};
+  rec = one;
+  r.onstart = () => { one.began = now(); say("filming"); };
+  r.ondataavailable = e => { if (e.data.size) { const k = one.n++; busy = busy.then(() => send(one, k, e.data)); } };
+  r.onerror = () => say("problem", {value: "The phone stopped filming."});
+  r.onstop = async () => {
+    if (rec === one) rec = null;
+    $("state").className = ""; $("state").textContent = "Sending…"; $("state").dataset.keep = 1;
+    if (one.keep) say("sending");
+    await busy;
+    if (one.keep) await tell(one);
+    delete $("state").dataset.keep; $("state").textContent = "Ready";
+  };
+  r.start(1000);
+  $("state").className = "on"; $("state").textContent = "Filming";
+}
+async function send(one, k, blob) {
+  while (one.keep) { try { if ((await fetch(`chunk?take=${one.take}&n=${k}`, {method: "POST", body: blob})).ok) return; } catch (e) {} await sleep(500); }
+}
+async function tell(one) {
+  for (let i = 0; i < 40; i++) {
+    try { if ((await fetch("say", {method: "POST", body: JSON.stringify({kind: "end", take: one.take, pieces: one.n, began: one.began, type: one.r.mimeType})})).ok) return; } catch (e) {}
+    await sleep(500);
+  }
+}
+function stop(keep) { if (!rec) return; rec.keep = keep; if (rec.r.state !== "inactive") rec.r.stop(); }
+async function peek() {                                           // a small picture for the computer's window
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  for (;;) {
+    await sleep(rec ? 700 : 330);
+    const v = $("v"); if (!v.videoWidth) continue;
+    const k = 300 / Math.max(v.videoWidth, v.videoHeight); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+    g.drawImage(v, 0, 0, c.width, c.height);
+    const b = await new Promise(r => c.toBlob(r, "image/jpeg", .6));
+    try { await fetch("peek", {method: "POST", body: b}); } catch (e) { await sleep(500); }
+  }
+}
+function draw() {
+  requestAnimationFrame(draw);
+  const left = countTo - now();
+  $("count").textContent = countTo && left > 0 ? Math.ceil(left) : "";
+  if (!lines.length) { $("words").hidden = true; return; }
+  const t = song ? song.pos + now() - song.at : countTo ? -1 : 0, els = $("roll").children;
+  let i = lines.findIndex(l => l.end > t); if (i < 0) i = lines.length - 1;
+  if (i !== shown) {
+    if (els[shown]) els[shown].classList.remove("now");
+    els[i].classList.add("now"); shown = i;
+    $("roll").style.transition = "transform .45s ease"; $("roll").style.transform = `translateY(${-els[i].offsetTop - els[i].offsetHeight / 2}px)`;
+  }
+  for (const j of [i - 1, i]) if (els[j]) lines[j].words.forEach((w, k) => {
+    const f = Math.min(1, Math.max(0, (t - w[1]) / Math.max(.05, w[2] - w[1])));
+    els[j].children[k].firstChild.style.backgroundPosition = 100 - 100 * f + "% 0"; });
+}
+</script></html>

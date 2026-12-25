@@ -20,7 +20,7 @@ from ..text.learner import SpellingLearner
 from ..text.phonetic import similarity
 
 SECTIONS = {"cues": "cues_changed", "style": "style_changed", "fx": "fx_changed", "track_fx": "track_fx_changed", "grade": "grade_changed",
-            "frame": "frame_changed", "shots": "clips_changed", "sounds": "clips_changed", "linked": "clips_changed"}
+            "frame": "frame_changed", "shots": "clips_changed", "sounds": "clips_changed", "linked": "clips_changed", "video": "video_changed"}
 CLIPS = ("shots", "sounds", "linked", "cues")      # what cutting and moving may change
 UNDO_LIMIT = 200
 PHOTO = 4.0         # seconds a photo stays when it is added; drag its end to change that
@@ -35,6 +35,7 @@ class Document(QObject):
     grade_changed = Signal()
     frame_changed = Signal()
     clips_changed = Signal()        # a sound or the picture was moved, added, muted or removed
+    video_changed = Signal()        # the project's own video is another file now
     clip_selected = Signal()
     marks_changed = Signal()
     selection_changed = Signal()
@@ -219,6 +220,12 @@ class Document(QObject):
         getattr(self, SECTIONS[section]).emit()
 
     def _touched(self, sections):
+        if "video" in sections:
+            try:
+                self.media = info_of(self.project.video)
+            except MediaError as e:
+                self.notice.emit(str(e))
+            sections = ["video", *(s for s in sections if s != "video")]       # the others look at the new one
         for name in dict.fromkeys(SECTIONS[s] for s in sections):
             getattr(self, name).emit()
         if self.clip and not self.project.piece(self.clip):
@@ -280,8 +287,9 @@ class Document(QObject):
     def style_of(self, cue: Cue) -> Style:
         return self.project.style.merged(cue.style)
 
-    def set_style(self, values: dict, label: str = "Change style", merge: str = ""):
-        cues = self.style_target()
+    def set_style(self, values: dict, label: str = "Change style", merge: str = "", whole: bool = False):
+        """Change the look of the chosen captions, or of all. ``whole`` is for what only makes sense for all."""
+        cues = [] if whole else self.style_target()
         with self.edit(label, "cues" if cues else "style", merge=merge or "style:" + ",".join(sorted(values))):
             if cues:
                 base = asdict(self.project.style)
@@ -419,6 +427,16 @@ class Document(QObject):
             p.sounds.append(s)
             return s.track
 
+    def add_split(self, track: str, music: str, singer: str):
+        """Put the music and the singer of a sound in its place, each on its own."""
+        with self.edit("Separate singer and music", "sounds") as p:
+            for path, name, backing in ((music, "Music", True), (singer, "Singer", False)):
+                lane = edit.mirror_track(p, track, path, name)
+                for s in p.tracks()[lane]:
+                    s.backing, s.muted = backing, False
+            for s in p.tracks()[track]:
+                s.muted = True
+
     def set_sound(self, track: str, label: str = "Change sound", **values):
         """Change every piece of a sound."""
         with self.edit(label, "sounds", merge=f"sound:{track}:" + ",".join(values)):
@@ -520,6 +538,19 @@ class Document(QObject):
         with self.edit("Add video", *CLIPS) as p:
             edit.insert(p, new, t)
         self.select_clip(new[0].id)
+
+    def add_camera(self, path: str, offset: float, start: float, stop: float, turn: int = 0) -> bool:
+        """Show what a phone filmed from ``start`` to ``stop``. Its own sound comes along, silenced."""
+        long = info_of(path).duration
+        begin = min(max(0.0, start - offset), max(0.0, long - 0.2))
+        end = min(long, max(begin + 0.2, stop - offset))
+        shot = Shot(path=path, offset=round(offset + begin, 3), begin=begin, end=end, turn=turn)
+        with self.edit("Add phone video", "video", *CLIPS) as p:
+            alone = edit.lay_over(p, shot)
+            if info_of(path).has_audio:
+                p.sounds.append(Sound(path=path, name="Phone microphone", offset=shot.offset, begin=begin, end=end, muted=True, backing=True))
+        self.select_clip(shot.id)
+        return alone
 
     def set_linked(self, on: bool):
         with self.edit("Link clips" if on else "Unlink clips", "linked") as p:

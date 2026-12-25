@@ -1,74 +1,26 @@
-"""Short guided tours that point at the real controls. Every one can be skipped."""
+"""Help: guides to read, tours that point at the real controls, and examples that do it for you."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
+from ..core.model import LANGUAGES
 from . import soft, theme
 from .chrome import SoftDialog, app_pixmap
-from .widgets import SoftButton, button, label
-
-# Each step: heading, text, and a function that finds what to point at (None is the middle).
-# A step may also open the right page first.
-
-
-def chapters(w) -> dict[str, tuple[str, list]]:
-    page = lambda name: (lambda: w.inspector.show_page(name))
-    tool = lambda key: (lambda: w.tool_button(key))
-    return {
-        "First captions": ("Open a video, add the words, fix them and save", [
-            ("Start with a video", "Drop a video here, or click to choose one. Your original file is never changed.", lambda: w.preview, None),
-            ("Choose the language", "Malayalam, Tamil or Hindi. The words always appear in English letters.",
-             lambda: w.lyrics.language, lambda: w.lyrics.setCurrentIndex(0)),
-            ("Have the lyrics?", "Paste them here, then press Time these lyrics. This gives the best result.", lambda: w.lyrics.text, None),
-            ("No lyrics?", "Write down the lyrics listens to the singing and types what it hears.", lambda: w.lyrics.transcribe_button,
-             lambda: w.lyrics.show_control(w.lyrics.transcribe_button)),
-            ("Fix the words", "Double-click a caption to correct it. Varikal remembers how you spell things.", lambda: w.lyrics,
-             lambda: w.lyrics.setCurrentIndex(1)),
-            ("Fix the timing", "Drag captions and single words here. Drag their ends to change how long they last.", lambda: w.timeline.view, None),
-            ("Make it yours", "Pick a look, then change the font, colours and movement.", lambda: w.inspector, page("Look")),
-            ("Save it", "Save video burns the captions in. YouTube prepares a normal video or a Short.", lambda: w.export_button, None)]),
-        "Cut and rearrange": ("Remove, move, join and fade parts of the video", [
-            ("Cut at the playhead", "Click where you want the cut and press the scissors, or C. The sound is cut with the picture.",
-             lambda: w.timeline, None),
-            ("Delete or move a part", "Click a clip and press Delete, or drag it past its neighbour to swap them. Captions go along.",
-             lambda: w.timeline.view, None),
-            ("Trim", "Drag either end of a clip. Drag back out to restore it: your file is never changed.", lambda: w.timeline.view, None),
-            ("Move the rest along", "Turn this on and everything after a caption, word or clip moves when you resize it. "
-             "Hold Alt to switch it for one drag.", lambda: w.timeline.ripple_button, None),
-            ("More", "Right-click a clip for fades, duplicating and joining another video. Ctrl+Z undoes anything.", lambda: w.timeline.view, None)]),
-        "Line up sound and picture": ("When the sound is early or late", [
-            ("Drag a clip", "The picture and each sound are clips. Drag one sideways to move it in time.", lambda: w.timeline.view, None),
-            ("Or type the seconds", "Set exactly when each clip starts, or nudge it by a hundredth of a second.", lambda: w.inspector, page("Sync")),
-            ("Let it find the match", "Add a studio version of the song and press Match to the original sound. It lines itself up.",
-             lambda: w.inspector.clips.file, page("Sync"))]),
-        "Colour": ("Brightness, curves and vignette", [
-            ("Right-click the picture", "That opens the picture menu: colour, shape and saving a still.", lambda: w.preview, None),
-            ("Adjust the picture", "Start from a look or use the sliders. Turn off Use these changes to compare.", lambda: w.inspector, page("Colour")),
-            ("Bend the curve", "Click the line to add a point. Up is brighter. Red, Green and Blue work the same way.",
-             lambda: w.inspector.colour.curve, lambda: w.inspector.colour.ensureWidgetVisible(w.inspector.colour.curve, 0, 60)),
-            ("See it on a phone", "Shows the video on a phone, upright and then sideways, in the shape you chose.", lambda: w.phone_button, None)]),
-        "Record and shape your voice": ("Microphone, meters and effects", [
-            ("Record", "Sing over the video. Your take becomes its own sound in the timeline.", tool("record"), None),
-            ("Sing karaoke", "The music plays in your headphones while the microphone records only you.", tool("karaoke"), None),
-            ("Watch the sound", "Waveform, spectrum and a histogram of the whole song's loudness.", lambda: w.inspector.scope_, page("Effects")),
-            ("Effects", "Remove noise and rumble, change the voice, pitch, speed, reverb and tone. The timeline and captions follow along.", lambda: w.inspector, page("Effects"))]),
-        "YouTube": ("Normal videos and Shorts", [
-            ("Prepare the video", "Checks length and shape, sets the loudness and writes a title and description to start from.",
-             lambda: w.youtube_button, None)]),
-    }
-
+from .guides import guides
+from .widgets import Form, Segmented, SoftButton, button, label
 
 class Tour(QWidget):
     """Dims the window, lights one control and explains it."""
 
     ended = Signal()
 
-    def __init__(self, window, steps: list):
+    def __init__(self, window, steps: list, live: bool = False):
+        """``live`` is for the practice song: steps can be carried out, and what is lit can be used."""
         super().__init__(window)
-        self.window_, self.steps, self.i = window, steps, 0
+        self.window_, self.steps, self.i, self.live = window, steps, 0, live
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.card = QFrame(self)
         self.card.setObjectName("panel")
@@ -81,6 +33,10 @@ class Tour(QWidget):
         col.addWidget(self.count)
         col.addWidget(self.title)
         col.addWidget(self.text)
+        self.result = label("", "", True)
+        self.act = button("", self._do, tip="See it happen on the practice song. Ctrl+Z takes it back")
+        col.addWidget(self.act)
+        col.addWidget(self.result)
         col.addSpacing(6)
         row = QHBoxLayout()
         self.skip = button("Skip", self.stop, tip="Leave the tour. You can take it again from the Help menu")
@@ -107,6 +63,8 @@ class Tour(QWidget):
         soft.raised(p, r, 18, 4, theme.FLOAT, theme.CARD_BOTTOM)
 
     def go(self, by: int):
+        if self.live:
+            self.window_.player.pause()
         self.i += by
         if self.i >= len(self.steps):
             self.stop()
@@ -115,22 +73,33 @@ class Tour(QWidget):
             self._show()
 
     def _show(self):
-        title, text, target, prepare = self.steps[self.i]
-        if prepare:
-            prepare()
+        step = self.steps[self.i]
+        if step.before:
+            step.before()
         self.count.setText(f"{self.i + 1} of {len(self.steps)}")
-        self.title.setText(title)
-        self.text.setText(text)
+        self.title.setText(step.title)
+        self.text.setText(step.text)
+        self.act.setVisible(self.live and step.do is not None)
+        self.act.setText(step.label)
+        self.result.hide()
         self.back.setVisible(self.i > 0)
         last = self.i == len(self.steps) - 1
         self.next.setText("Done" if last else "Next")
         self.skip.setVisible(not last)
         self.place()
 
+    def _do(self):
+        step = self.steps[self.i]
+        step.do()
+        self.result.setText(f"<span style='color:{theme.GOOD}'>●</span>&nbsp; {step.result or 'Done. Watch and listen.'}")
+        self.result.show()
+        self.place()
+        self.setFocus()
+
     def place(self):
         self.setGeometry(self.window_.rect())
         self.window_.layout().activate()
-        target = self.steps[self.i][2]()
+        target = self.steps[self.i].target()
         self.hole = QRect()
         if target is not None and target.isVisible():
             self.hole = QRect(target.mapTo(self.window_, QPoint(0, 0)), target.size()).adjusted(-5, -5, 5, 5).intersected(self.rect())
@@ -141,7 +110,14 @@ class Tour(QWidget):
                  QPoint(h.center().x() - c.width() // 2, h.bottom() + 10), QPoint(h.center().x() - c.width() // 2, h.top() - c.height() - 10)]
         fits = lambda q: room.contains(QRect(q, c)) and not QRect(q, c).intersects(h)
         clamp = lambda q: QPoint(min(max(q.x(), room.left()), room.right() - c.width()), min(max(q.y(), room.top()), room.bottom() - c.height()))
-        at = next((q for q in map(clamp, spots) if fits(q)), None) if not h.isNull() else None
+        # While an example plays, the picture should stay in view if it can.
+        view = self.window_.preview
+        seen = QRect(view.mapTo(self.window_, QPoint(0, 0)), view.size()) if self.live else QRect()
+        covers = lambda q: (lambda r: r.width() * r.height())(QRect(q, c).intersected(seen))
+        side = [QPoint(room.left(), h.center().y() - c.height() // 2), QPoint(room.right(), h.center().y() - c.height() // 2)] if self.live else []
+        at = min(filter(fits, map(clamp, spots + side)), key=covers, default=None) if not h.isNull() else None
+        self.setMask(QRegion(self.rect()).subtracted(QRegion(self.hole.adjusted(4, 4, -4, -4)))
+                     if self.live and at and not self.hole.isNull() else QRegion(self.rect()))      # clicks go through to what is lit
         self.card.move(at or clamp((h if not h.isNull() else self.rect()).center() - QPoint(c.width() // 2, c.height() // 2)))
         self.update()
 
@@ -154,7 +130,7 @@ class Tour(QWidget):
             light = QPainterPath()
             light.addRoundedRect(QRectF(self.hole), 14, 14)
             shade = shade.subtracted(light)
-        p.fillPath(shade, QColor(14, 18, 30, 150))
+        p.fillPath(shade, QColor(14, 18, 30, 70 if self.live else 150))
         if not self.hole.isNull():
             p.setPen(QPen(QColor(theme.HUES["violet"][0]), 2.5))
             p.drawRoundedRect(QRectF(self.hole), 14, 14)
@@ -170,49 +146,133 @@ class Tour(QWidget):
             self.go(step)
 
     def eventFilter(self, obj, e):
-        if e.type() == QEvent.Type.Resize:
+        if e.type() == QEvent.Type.Resize and obj is self.window_:
             self.place()
         return False
 
     def stop(self):
         self.window_.removeEventFilter(self)
+        if self.live:
+            self.window_.player.pause()
         self.hide()
         self.deleteLater()
         self.ended.emit()
 
 
 class HelpDialog(SoftDialog):
-    """Pick a tour. The first time, it also says hello."""
+    """Guides on the left, the steps of one on the right. The first time, it also says hello.
 
-    def __init__(self, window, first: bool = False):
-        super().__init__("Welcome to Varikal" if first else "Tutorial", window)
-        self.setFixedWidth(560)
-        self.steps = None
+    ``topic`` opens one guide. With ``only`` there is nothing else, for use from another window.
+    """
+
+    def __init__(self, window, first: bool = False, topic: str = "", only: bool = False):
+        super().__init__("Welcome to Varikal" if first else topic if only else "Help", window)
+        self.guides = guides(window)
+        self.steps, self.example, self.chosen = None, "", ""
+        self.setMinimumSize(560 if only else 900, 620)
         if first:
             row = QHBoxLayout()
             mark = label("")
-            mark.setPixmap(app_pixmap(56))
+            mark.setPixmap(app_pixmap(48))
             row.addWidget(mark)
             row.addSpacing(8)
-            row.addWidget(label("Put sung lyrics on your videos, in English letters and in time with the voice. "
-                                "Everything happens on this computer.", "", True), 1)
+            row.addWidget(label("Put sung lyrics on your videos, in English letters and in time with the voice. Sing karaoke, film it with your "
+                                "phone and get it ready to post. Everything happens on this computer.", "", True), 1)
             self.body.addLayout(row)
-        self.body.addWidget(label("Pick a tour. Each takes a minute or less, and you can stop at any time.", "muted", True))
-        for name, (about, steps) in chapters(window).items():
-            b = SoftButton(f"{name}")
-            b.setToolTip(about)
-            b.clicked.connect(lambda _=False, s=steps: self._take(s))
+        both = QHBoxLayout()
+        both.setSpacing(16)
+        self.names: dict[str, SoftButton] = {}
+        self.headings = []
+        if not only:
+            left = QVBoxLayout()
+            self.search = QLineEdit()
+            self.search.setPlaceholderText("What do you want to do?")
+            self.search.setAccessibleName("Search the guides")
+            self.search.setToolTip("Type a word, such as karaoke, phone or noise")
+            self.search.textChanged.connect(self._find)
+            left.addWidget(self.search)
+            menu = Form()
+            menu.setFixedWidth(272)
+            group = ""
+            for name, g in self.guides.items():
+                if g.group != group:
+                    group = g.group
+                    menu.heading(group)
+                    self.headings.append((group, menu.column.itemAt(menu.column.count() - 1).widget()))
+                b = self.names[name] = SoftButton(name, "choice")
+                b.setCheckable(True)
+                b.setAutoExclusive(True)
+                b.setToolTip(g.about)
+                b.clicked.connect(lambda _=False, n=name: self.show_guide(n))
+                menu.add(b)
+            menu.finish()
+            left.addWidget(menu, 1)
+            both.addLayout(left)
+        self.page = Form()
+        self.about = self.page.add(label("", "muted", True))
+        self.lines = self.page.add(label("", "", True))
+        self.lines.setTextFormat(Qt.TextFormat.RichText)
+        self.page.finish()
+        right = QVBoxLayout()
+        self.head = label("", "title")
+        self.head.setVisible(not only)
+        right.addWidget(self.head)
+        right.addWidget(self.page, 1)
+        if not only:
+            self.language = Segmented(LANGUAGES, {k: f"Practise on a short song in {v}" for k, v in LANGUAGES.items()})
+            self.language.set(window.doc.project.language)
             row = QHBoxLayout()
-            b.setMinimumWidth(260)
-            row.addWidget(b)
-            row.addWidget(label(about, "muted", True), 1)
-            self.body.addLayout(row)
+            row.addWidget(label("Example song", "muted"))
+            row.addWidget(self.language, 1)
+            right.addLayout(row)
+        both.addLayout(right, 1)
+        self.body.addLayout(both, 1)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(button("Skip for now" if first else "Close", self.reject,
-                             tip="You can open the tutorial from the Help menu at any time" if first else ""))
+                             tip="You can open Help at any time with F1" if first else ""))
+        if not only:
+            self.point = button("Show me where", self._point, tip="Points at each control in your own project, without changing anything")
+            self.go = button("Try it on the example", self._try, primary=True,
+                             tip="Opens a short practice song and does each step for you, one at a time.\n"
+                                 "Your own project is saved and comes back afterwards")
+            row.addWidget(self.point)
+            row.addWidget(self.go)
         self.body.addLayout(row)
+        self.show_guide(topic or next(iter(self.guides)))
 
-    def _take(self, steps):
-        self.steps = steps
+    def show_guide(self, name: str):
+        self.chosen, g = name, self.guides[name]
+        if name in self.names:
+            self.names[name].setChecked(True)
+        self.head.setText(name)
+        self.about.setText(g.about)
+        self.lines.setText("".join(
+            f"<p style='margin:0 0 3px 0'><b><span style='color:{theme.ACCENT}'>{i}.</span>&nbsp; {s.title}</b></p>"
+            f"<p style='margin:0 0 15px 22px'>{s.text}</p>" for i, s in enumerate(g.steps, 1)))
+        self.page.verticalScrollBar().setValue(0)
+
+    def _find(self, text: str):
+        """Keep the guides that mention every word typed."""
+        words, shown = text.lower().split(), []
+        for name, b in self.names.items():
+            g = self.guides[name]
+            all_ = " ".join([name, g.group, g.about, *(f"{s.title} {s.text}" for s in g.steps)]).lower()
+            fits = all(w in all_ for w in words)
+            b.setVisible(fits)
+            if fits:
+                shown.append(name)
+        for group, h in self.headings:
+            h.setVisible(any(self.guides[n].group == group for n in shown))
+        # A guide with the word in its name is a better answer than one that only mentions it.
+        best = next((n for n in shown if words and all(w in n.lower() for w in words)), next(iter(shown), ""))
+        if best and (words or not self.chosen):
+            self.show_guide(best)
+
+    def _point(self):
+        self.steps = self.guides[self.chosen].steps
         self.accept()
+
+    def _try(self):
+        self.example = self.language.value()
+        self._point()

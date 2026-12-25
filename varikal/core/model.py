@@ -176,6 +176,9 @@ class Style:
     enter: str = "fade"          # none | fade | rise | pop
     leave: str = "fade"          # none | fade
     anim: float = 0.15           # seconds
+    lines: str = "one"           # one caption at a time, or a "scroll" of several that moves up with the song
+    around: int = 1              # in a scroll, how many captions show before and after the one being sung
+    dim: float = 45.0            # in a scroll, how visible those are, in percent
 
     @classmethod
     def from_dict(cls, d: dict) -> "Style":

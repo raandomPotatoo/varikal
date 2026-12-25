@@ -6,3 +6,5 @@ pedalboard>=0.9.16
 sounddevice>=0.5
 soundfile>=0.12
 imageio-ffmpeg>=0.6
+cryptography>=43        # the phone's camera needs a secure page
+segno>=1.6              # the code to scan
