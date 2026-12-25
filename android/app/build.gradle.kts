@@ -73,10 +73,11 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.5.1")
     implementation("androidx.camera:camera-lifecycle:1.5.1")
     implementation("com.google.zxing:core:3.5.3")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    // Not newer: from 1.30 on, the library reports its use to Microsoft, and Varikal promises that nothing leaves the phone.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.32.0")      // the same library, for the computer the tests run on
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")      // the same library, for the computer the tests run on
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
     testImplementation("androidx.compose.ui:ui-test-junit4")

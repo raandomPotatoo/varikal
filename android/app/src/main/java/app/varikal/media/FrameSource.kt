@@ -13,6 +13,7 @@ import android.os.HandlerThread
 import android.view.Surface
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /** Shows any moment of a file as a texture. Belongs to the thread that draws. */
 interface FrameSource {
@@ -69,6 +70,7 @@ class VideoSource(private val path: String) : FrameSource {
     private var waiting = -1; private var waitingAt = 0L            // a decoded frame whose time has not come
     private val first: Long
     private var fresh = true
+    private var given = false; private var answered = false          // what this decoder has been fed, and whether anything came out
 
     init {
         x.setDataSource(path)
@@ -88,6 +90,7 @@ class VideoSource(private val path: String) : FrameSource {
         val soft = if (plain) MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { c -> !c.isEncoder && c.isSoftwareOnly && c.supportedTypes.any { it.equals(format.mime, true) } } else null
         val c = if (soft != null) MediaCodec.createByCodecName(soft.name) else MediaCodec.createDecoderByType(format.mime)
         try { c.configure(format, surface, null, 0); c.start() } catch (e: Exception) { c.release(); throw e }
+        given = false; answered = false
         return c
     }
 
@@ -102,7 +105,9 @@ class VideoSource(private val path: String) : FrameSource {
 
     private fun seek(us: Long) {
         waiting = -1; waitingAt = 0
-        codec.flush(); x.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); fed = false; over = false; shown = Long.MIN_VALUE
+        // Emptying a decoder before its first answer can lose the video's headers, and then it never shows anything.
+        if (answered) codec.flush() else if (given) { codec.release(); codec = start() }
+        x.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); fed = false; over = false; shown = Long.MIN_VALUE
     }
 
     /** Whether going on from here is quicker than starting again at an earlier key frame. */
@@ -114,7 +119,7 @@ class VideoSource(private val path: String) : FrameSource {
     override fun at(seconds: Double): Boolean {
         val done = try { reach(seconds) } catch (_: IllegalStateException) { false }
         if (done || (over && shown != Long.MIN_VALUE)) return true
-        if (plain) return false
+        if (plain) throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.")
         slower(); x.seekTo((seconds * 1e6).toLong() + first, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         return try { reach(seconds) } catch (e: IllegalStateException) { throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.", e) }
     }
@@ -130,11 +135,13 @@ class VideoSource(private val path: String) : FrameSource {
             if (!fed) {
                 val i = codec.dequeueInputBuffer(0)
                 if (i >= 0) {
+                    given = true
                     val n = x.readSampleData(codec.getInputBuffer(i)!!, 0)
                     if (n < 0) { codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); fed = true } else { codec.queueInputBuffer(i, 0, n, x.sampleTime, 0); x.advance() }
                 }
             }
             val o = codec.dequeueOutputBuffer(info, 4000)
+            if (o >= 0 || o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) answered = true
             if (o < 0) continue
             until = System.nanoTime() + 4_000_000_000      // slow is fine; only a decoder that says nothing is given up
             val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
@@ -156,7 +163,14 @@ class VideoSource(private val path: String) : FrameSource {
 
     private fun show(buffer: Int, us: Long) {
         arrived.drainPermits(); codec.releaseOutputBuffer(buffer, true); shown = us
-        if (arrived.tryAcquire(500, TimeUnit.MILLISECONDS)) { st.updateTexImage(); st.getTransformMatrix(turn); pick = turned(turn, rotation) }
+        // Frames carry their time. One that comes late from the last picture is not mistaken for this one.
+        val until = System.nanoTime() + 6_000_000_000
+        while (System.nanoTime() < until) {
+            if (!arrived.tryAcquire(200, TimeUnit.MILLISECONDS)) continue
+            st.updateTexImage(); st.getTransformMatrix(turn); pick = turned(turn, rotation)
+            if (abs(st.timestamp / 1000 - us) <= 1) return
+        }
+        throw IllegalStateException("the frame never came")
     }
 
     private companion object { val SLOW: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet() }

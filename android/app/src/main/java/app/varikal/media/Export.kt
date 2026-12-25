@@ -38,6 +38,8 @@ class Mp4(file: File, private val tracks: Int) {
 /** One encoder and its track in the file. */
 class Encoder(val codec: MediaCodec, private val to: Mp4) {
     private var track = -1; private val info = MediaCodec.BufferInfo()
+    /** Leaves out this much from the beginning, in microseconds. */
+    var lead = 0L
     /** Hands on what is finished. With [end], waits for the last of it. */
     fun drain(end: Boolean = false) {
         var until = System.nanoTime() + 10_000_000_000
@@ -45,7 +47,7 @@ class Encoder(val codec: MediaCodec, private val to: Mp4) {
             val o = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
             if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) track = to.add(codec.outputFormat)
             else if (o >= 0) {
-                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) to.write(track, codec.getOutputBuffer(o)!!, info)
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0 && info.presentationTimeUs > lead - 500) { info.presentationTimeUs = max(0, info.presentationTimeUs - lead); to.write(track, codec.getOutputBuffer(o)!!, info) }
                 val last = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 codec.releaseOutputBuffer(o, false); until = System.nanoTime() + 10_000_000_000      // slow is fine, silent is not
                 if (last) return
@@ -93,6 +95,27 @@ class Encoder(val codec: MediaCodec, private val to: Mp4) {
             val f = MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, 2).apply { setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC); setInteger(MediaFormat.KEY_BIT_RATE, bits); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768) }
             val c = MediaCodec.createEncoderByType("audio/mp4a-latm"); c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); c.start()
             return Encoder(c, to)
+        }
+
+        @Volatile private var late = -1
+        /**
+         * How many frames later sound comes out of this phone's encoder than it went in. They all put some silence in front, and do not
+         * say how much; left in, it would make every saved video's sound late. Found once by sending a short noise through.
+         */
+        fun late(folder: File): Int {
+            if (late >= 0) return late
+            val own = File(folder, "late-${System.nanoTime()}").apply { mkdirs() }; val f = File(own, "a.m4a"); val from = 9600; val long = 4800; val r = java.util.Random(7)
+            val x = FloatArray(28800); for (i in 0 until long) x[from + i] = r.nextFloat() - .5f
+            try {
+                val to = Mp4(f, 1); val e = sound(320_000, to)
+                try { e.sound(arrayOf(x, x), x.size, 0, true); e.drain(true); to.finish() } finally { e.close() }
+                val back = Decoder(own).get(f.path)!!; val y = Array(2) { FloatArray(back.frames) }; back.read(0, y, 0, back.frames)
+                var best = 0f; var at = 0
+                for (d in 0 until min(6000, back.frames - from - long)) { var c = 0f; for (i in 0 until long) c += x[from + i] * y[0][from + d + i]; if (c > best) { best = c; at = d } }
+                late = at
+            } catch (e: Exception) { if (e is InterruptedException) throw e; late = 2048 }       // what Android's own encoder does
+            finally { own.deleteRecursively() }
+            return late
         }
     }
 }
@@ -145,9 +168,11 @@ object Export {
             stage = Stage(painter)
             val made = Encoder.picture(w, h, fps, bits, mp4, if (o.quality == "youtube") .5f else 1f); video = made.first; surface = made.second
             window = gl.window(surface)
-            if (sound != null) audio = Encoder.sound(320_000, mp4)
+            // Whole packets of the encoder's own silence are left out of the file, and the rest is made up by starting a little further on.
+            val late = if (sound != null) Encoder.late(out.parentFile!!) else 0
+            if (sound != null) audio = Encoder.sound(320_000, mp4).also { it.lead = late / 1024 * 1024L * 1_000_000 / RATE }
             val total = max(1, ((end - start) / pace * fps).roundToInt())
-            val first = (start / pace * RATE).roundToInt(); val frames = ((end - start) / pace * RATE).roundToInt(); var heard = 0
+            val first = (start / pace * RATE).roundToInt() + late % 1024; val frames = ((end - start) / pace * RATE).roundToInt() + late / 1024 * 1024; var heard = 0
             // Effects with a memory, such as echoes, need to have heard what came before the part being saved.
             val block = Array(2) { FloatArray(4096) }
             if (sound != null) { var at = max(0, first - 4 * RATE); while (at < first) { val n = min(4096, first - at); sound.read(at, block, n); at += n } }
@@ -158,7 +183,7 @@ object Export {
                 stage.draw(p, t, w, h) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
                 stage.problem?.let { throw MediaProblem(it) }
                 gl.show(window, (n / fps * 1e9).toLong()); video.drain()
-                val until = min(frames, ((n + 1) / fps * RATE).toInt() + RATE / 4)
+                val until = min(frames, ((n + 1) / fps * RATE).toInt() + RATE / 4 + late)
                 while (audio != null && heard < until) { val k = min(4096, frames - heard); sound!!.read(first + heard, block, k); heard += k; audio.sound(block, k, (heard - k).toLong(), heard == frames) }
                 if (n % 5 == 0) step(.1 + .89 * n / total, "Saving the video")
             }

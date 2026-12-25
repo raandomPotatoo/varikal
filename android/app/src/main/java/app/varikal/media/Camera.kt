@@ -66,8 +66,8 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                 val which = if (cameras.hasCamera(want)) want else if (cameras.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
                 val show = Preview.Builder().setTargetRotation(rotation).setTargetFrameRate(Range(30, 30)).setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
+                val sensor = Camera2CameraInfo.from(cameras.getCameraInfo(which)).getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 show.setSurfaceProvider(ContextCompat.getMainExecutor(context)) { ask ->
-                    val sensor = Camera2CameraInfo.from(ask.camera.cameraInfo).getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                     on.post {
                         val t = SurfaceTexture(texture).also { it.setDefaultBufferSize(ask.resolution.width, ask.resolution.height); it.setOnFrameAvailableListener({ x -> frame(x) }, on) }
                         val surface = Surface(t); st = t

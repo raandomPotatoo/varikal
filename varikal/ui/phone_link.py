@@ -17,7 +17,9 @@ from .widgets import Segmented, button, label
 
 # What to do for each use, after the phone and the computer can reach each other.
 HOW = {
-    "camera": "Scan the code and open the link. The phone warns that the page is not private. It is this computer, so go on:<br>"
+    "camera": "With the Varikal app on Android: <i>Connect to PC, Scan the code</i>. No warning appears.<br>"
+              "Without it, scan the code with the phone's camera and open the link. The phone warns that the page is not private. "
+              "It is this computer, so go on:<br>"
               "iPhone: <i>Show Details, visit this website</i><br>Android: <i>Advanced, Proceed</i>",
     "ready": "The camera is on. Press Record and sing: the phone starts and stops by itself.<br><br>"
              "The lyrics also scroll on the phone, close to its camera, so you can look at it while you sing.",

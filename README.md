@@ -8,12 +8,14 @@ Everything runs on your computer. The internet is used only to download the spee
 
 ## Install
 
-**Windows 10 or 11:** run `Varikal-Setup-1.4.0.exe`. Python is included and no administrator password is needed.
+**Windows 10 or 11:** run `Varikal-Setup-1.5.0.exe`. Python is included and no administrator password is needed.
 The app is not signed, so Windows may say it protected your PC: choose *More info*, then *Run anyway*.
 The first time you ask Varikal to listen or to time lyrics, it offers to download the speech tools
 (about 4 GB with an NVIDIA card, 1 GB without). Allow about 15 GB of free space with the models.
 
 **Windows, from the source:** install Python 3.10 to 3.13, double-click `install.bat`, then `run.bat`.
+
+**Android:** the phone app is in [`android/`](android/README.md). It edits on its own, and it can be the camera for the PC program.
 
 **macOS or Linux:** with Python 3.10 to 3.13,
 
@@ -100,7 +102,8 @@ Each take is added in step, cleaned and given some room. Use wired headphones if
 
 ### Film with your phone
 
-Use the same Wi-Fi on both, or a **USB cable**. Nothing is installed on the phone and the video does not go through the internet.
+Use the same Wi-Fi on both, or a **USB cable**. The video does not go through the internet. Nothing has to be
+installed on the phone, but on Android the **Varikal app** is easier: choose *Connect to PC*, scan the code, and no warning appears.
 
 - **Phone camera:** scan the code in the Karaoke window. The phone warns that the page is not private, because the computer made its own
   certificate; go on to the page and allow the camera. **Record** on the computer then starts the phone too. The lyrics scroll on both.

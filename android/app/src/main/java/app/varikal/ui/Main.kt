@@ -56,7 +56,7 @@ fun share(c: Context, f: File, kind: String, text: String = "", app: String = ""
 
 @Composable
 fun Main(s: Studio) = Theme(s.dark) {
-    val night = look.night; val activity = LocalContext.current as? androidx.activity.ComponentActivity
+    val night = look.night; val activity = androidx.activity.compose.LocalActivity.current
     LaunchedEffect(night) { activity?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).run { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night } } }
     CompositionLocalProvider(LocalTell provides { s.say(it) }) {
         Box(Modifier.fillMaxSize().page()) {

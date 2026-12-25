@@ -36,7 +36,9 @@ class EngineTest {
     }
 
     private fun draw(p: Project, t: Double, w: Int, h: Int): Bitmap { val gl = Gl(); val s = Stage(painter); val f = Canvas2(w, h); s.draw(p, t, w, h) { f.aim() }; assertNull(s.problem); return f.bitmap().also { s.close(); f.close(); gl.close() } }
-    private fun keep(b: Bitmap, name: String) = File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    /** Saves the picture for a look, and makes sure there is one. */
+    private fun keep(b: Bitmap, name: String) { var lit = 0; for (y in 0 until b.height step 9) for (x in 0 until b.width step 9) if (b.getPixel(x, y) and 0xffffff != 0) lit++; assertTrue("$name is black", lit > b.width * b.height / 81 / 4)
+        File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     private fun off(a: Bitmap, b: Bitmap): Double { var s = 0L; var n = 0; for (y in 0 until a.height step 5) for (x in 0 until a.width step 5) { val p = a.getPixel(x, y); val q = b.getPixel(x, y); for (k in listOf(0, 8, 16)) s += abs((p shr k and 255) - (q shr k and 255)); n += 3 }; return s.toDouble() / n }
 
     @Test fun framesAreRight() {
@@ -53,6 +55,17 @@ class EngineTest {
         assertTrue("a second apart is not the same", off(later, at(1.0)) > 1); s.close(); gl.close()
     }
 
+    /** Opening a video part of the way in once lost its headers now and then, and the picture stayed black. */
+    @Test fun opensPartWay() {
+        val p = project()
+        repeat(4) { k ->
+            val gl = Gl(); val s = Stage(painter); val f = Canvas2(180, 320)
+            s.draw(p, 6.0, 180, 320, false) { f.aim() }
+            val b = f.bitmap(); assertTrue("try $k is black, ${s.problem}", b.getPixel(90, 40) and 0xffffff != 0)
+            s.close(); f.close(); gl.close()
+        }
+    }
+
     @Test fun savingWorks() {
         val p = project(); Edit.cut(p, 4.0); Edit.cut(p, 8.0); Edit.delete(p, p.shots[1].id); p.fx = AudioFx(reverb = .2); p.shots[0].fadeIn = .5
         val out = File(dir, "saved.mp4"); out.delete(); val t0 = System.nanoTime(); val seen = mutableListOf<Double>()
@@ -61,7 +74,7 @@ class EngineTest {
         assertEquals(5.0, i.duration, .08); assertTrue(i.hasAudio); assertEquals(1.0, seen.last(), 0.0); assertEquals(seen, seen.sorted())
         // The saved picture at 3.5 s is the project at 4.5 s, and the saved sound the project's sound.
         val back = draw(Project(out.path).apply { shots[0].end = i.duration }, 3.51, i.width, i.height); val want = draw(p, 4.51, i.width, i.height)
-        keep(back, "saved"); keep(want, "wanted"); assertTrue("saved and shown differ by ${off(back, want)}", off(back, want) < 6)
+        keep(back, "saved"); keep(want, "wanted"); assertTrue("saved and shown differ by ${off(back, want)}", off(back, want) < 3)
         val a = decoder.get(out.path)!!.mono(16000); val b = Output(kitchen.sound(p, p.length(Probe.info(song.path)))!!, p.fx); val x = Array(2) { FloatArray(b.frames) }; b.read(0, x, b.frames)
         val (by, sure) = Measure.offset(MemPcm(x).mono(16000), a); Log.i("VK", "sound is $by s in, sure $sure"); assertEquals(1.0, by, .03); assertTrue(sure > .8)
         assertTrue(File(dir, "saved.mp4.part").exists().not())
