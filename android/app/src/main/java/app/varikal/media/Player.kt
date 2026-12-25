@@ -30,6 +30,11 @@ class Player {
     @Volatile var level = 0f
         private set
 
+    /** The last sound that went out, for the pictures of it. */
+    val recent = FloatArray(4096)
+    @Volatile private var recentAt = 0
+    fun recent(into: FloatArray) { val a = recentAt; for (i in into.indices) into[i] = recent[(a - into.size + i) and 4095] }
+
     val playing get() = run != null
     val length get() = load.length
 
@@ -114,6 +119,8 @@ class Player {
                 var top = 0f
                 for (i in 0 until n) { both[2 * i] = block[0][i]; both[2 * i + 1] = block[1][i]; top = max(top, max(kotlin.math.abs(block[0][i]), kotlin.math.abs(block[1][i]))) }
                 level = top
+                for (i in 0 until n) recent[(recentAt + i) and 4095] = (block[0][i] + block[1][i]) / 2
+                recentAt = (recentAt + n) and 4095
                 var k = 0
                 while (going && k < 2 * n) { val w = track.write(both, k, 2 * n - k, AudioTrack.WRITE_BLOCKING); if (w < 0) { going = false; break }; k += w; written += w / 2 }
                 at += n

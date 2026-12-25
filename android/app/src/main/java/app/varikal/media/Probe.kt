@@ -30,6 +30,7 @@ object Probe {
     fun infoOrNull(path: String): Info? = try { info(path) } catch (_: MediaProblem) { null }
 
     private fun read(f: File): Info {
+        if (f.extension == "s16") return Info(f.length() / 4.0 / app.varikal.audio.RATE)       // sound this app has made itself
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         if (f.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic")) {
             BitmapFactory.decodeFile(f.path, o)

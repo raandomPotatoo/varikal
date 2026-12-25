@@ -1,0 +1,7 @@
+<resources>
+    <color name="window">#FFECF4FD</color>
+    <style name="Varikal" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

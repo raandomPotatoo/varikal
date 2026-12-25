@@ -67,7 +67,7 @@ class Stage(private val painter: CaptionPainter) {
         GLES30.glDisable(GLES30.GL_BLEND)
         val s = p.shotAt(t)
         val b = canvas(w, h, base).also { base = it }
-        val from = s?.let { one -> source(p, one)?.takeIf { val at = one.source(t).coerceIn(one.begin, max(one.begin, one.end - 0.001)); it.at = at; it.source.at(at) } }
+        val from = s?.let { one -> source(p, one)?.takeIf { val at = one.source(t).coerceIn(one.begin, max(one.begin, one.end - 0.001)); it.at = at; try { it.source.at(at) } catch (e: MediaProblem) { broken += it.path; problem = e.message; false } } }
         if (from != null) shot(from.source, s, Probe.info(from.path).let { it.width to it.height }, frame, b, s.level(t).toFloat())
         else { b.aim(); GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT) }
         out(); GLES30.glViewport(0, 0, w, h)

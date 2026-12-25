@@ -21,7 +21,7 @@ object Edit {
     /** Whether these pieces carry the video, so that time closes up when they go. */
     fun leads(p: Project, pieces: List<Piece>) = pieces.any { it.track == if (p.shots.isNotEmpty()) "video" else "original" }
 
-    private fun coreTracks(p: Project): Set<String> {
+    internal fun coreTracks(p: Project): Set<String> {
         val links = p.shots.map { it.link }.filter { it.isNotEmpty() }.toSet()
         return setOf("video", "original", p.sungTrack) + p.sounds.filter { it.link in links }.map { it.track }
     }

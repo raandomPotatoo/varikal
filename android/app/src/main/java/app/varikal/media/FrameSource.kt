@@ -3,6 +3,7 @@ package app.varikal.media
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.opengl.Matrix
@@ -57,7 +58,9 @@ class VideoSource(private val path: String) : FrameSource {
     private val x = MediaExtractor()
     private val st = SurfaceTexture(texture)
     private val surface = Surface(st)
-    private val codec: MediaCodec
+    private var codec: MediaCodec
+    private val format: MediaFormat
+    private var plain = false             // on the phone's software decoder, after the fast one failed
     private val rotation: Int
     private val arrived = Semaphore(0)
     private val ear = HandlerThread("frames").apply { start() }
@@ -75,8 +78,26 @@ class VideoSource(private val path: String) : FrameSource {
         // Very bright recordings (HDR) are brought to normal by the phone itself, where it can.
         if (Build.VERSION.SDK_INT >= 31) f.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         st.setOnFrameAvailableListener({ arrived.release() }, Handler(ear.looper))
-        codec = try { MediaCodec.createDecoderByType(f.mime).also { it.configure(f, surface, null, 0); it.start() } }
+        format = f
+        plain = f.mime in SLOW
+        codec = try { start() }
         catch (e: Exception) { x.release(); surface.release(); st.release(); ear.quitSafely(); throw MediaProblem("This phone cannot play the picture in ${path.substringAfterLast('/')}.", e) }
+    }
+
+    private fun start(): MediaCodec {
+        val soft = if (plain) MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { c -> !c.isEncoder && c.isSoftwareOnly && c.supportedTypes.any { it.equals(format.mime, true) } } else null
+        val c = if (soft != null) MediaCodec.createByCodecName(soft.name) else MediaCodec.createDecoderByType(format.mime)
+        try { c.configure(format, surface, null, 0); c.start() } catch (e: Exception) { c.release(); throw e }
+        return c
+    }
+
+    /** Some phones have a fast decoder that chokes on some videos. Their plain one is slower and dependable. */
+    private fun slower() {
+        if (plain) throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.")
+        plain = true; SLOW += format.mime
+        codec.release()
+        codec = try { start() } catch (e: Exception) { throw MediaProblem("This phone cannot play the picture in ${path.substringAfterLast('/')}.", e) }
+        waiting = -1; waitingAt = 0; fed = false; over = false; shown = Long.MIN_VALUE; fresh = false
     }
 
     private fun seek(us: Long) {
@@ -91,6 +112,14 @@ class VideoSource(private val path: String) : FrameSource {
     }
 
     override fun at(seconds: Double): Boolean {
+        val done = try { reach(seconds) } catch (_: IllegalStateException) { false }
+        if (done || (over && shown != Long.MIN_VALUE)) return true
+        if (plain) return false
+        slower(); x.seekTo((seconds * 1e6).toLong() + first, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        return try { reach(seconds) } catch (e: IllegalStateException) { throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.", e) }
+    }
+
+    private fun reach(seconds: Double): Boolean {
         val want = (seconds * 1e6).toLong() + first
         if (!ahead(want)) { if (!fresh || want > 1_000_000) seek(want); fresh = false }
         if (over) return shown != Long.MIN_VALUE
@@ -128,6 +157,8 @@ class VideoSource(private val path: String) : FrameSource {
         arrived.drainPermits(); codec.releaseOutputBuffer(buffer, true); shown = us
         if (arrived.tryAcquire(500, TimeUnit.MILLISECONDS)) { st.updateTexImage(); st.getTransformMatrix(turn); pick = turned(turn, rotation) }
     }
+
+    private companion object { val SLOW: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet() }
 
     override fun close() {
         try { codec.stop() } catch (_: IllegalStateException) {}

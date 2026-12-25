@@ -40,6 +40,8 @@ val ICONS: Map<String, List<Mark>> = mapOf(
     "add" to listOf(Mark("M12 5v14M5 12h14")),
     "zoom_in" to listOf(Mark("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0z"), Mark("M15.500 15.500L21 21M10.500 7.500v6M7.500 10.500h6")),
     "zoom_out" to listOf(Mark("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0z"), Mark("M15.500 15.500L21 21M7.500 10.500h6")),
+    "go" to listOf(Mark("M9 5l7 7-7 7")),
+    "full" to listOf(Mark("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5")),
     "fit" to listOf(Mark("M3 5v14M21 5v14M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3")),
     "mic" to listOf(Mark("M12 2.5h0a3 3 0 0 1 3 3v5.5a3 3 0 0 1 -3 3h0a3 3 0 0 1 -3 -3v-5.5a3 3 0 0 1 3 -3z"), Mark("M5 11a7 7 0 0 0 14 0M12 18v3.500M8.500 21.500h7")),
     "record" to listOf(Mark("M5.5 12a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0z", fill = true)),

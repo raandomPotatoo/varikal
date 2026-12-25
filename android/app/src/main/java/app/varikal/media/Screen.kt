@@ -11,7 +11,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /** Shows the project in the editor. Draws on its own thread, only when there is something new to see. */
-class Screen(private val painter: CaptionPainter, private val player: Player) {
+class Screen(private var painter: CaptionPainter, private val player: Player) {
     @Volatile private var project: Project? = null
     @Volatile var frame: Frame? = null           // a shape being tried out
     @Volatile private var still = false
@@ -38,6 +38,9 @@ class Screen(private val painter: CaptionPainter, private val player: Player) {
     /** Forgets what is open, for when a missing file has come back. */
     fun reopen() { jobs.offer { stage?.forget(); still = true } }
 
+    /** Uses another set of fonts from now on. */
+    fun painter(p: CaptionPainter) { jobs.offer { painter = p; stage?.close(); stage = Stage(p); still = true } }
+
     fun surface(s: Surface?) {
         val done = java.util.concurrent.CountDownLatch(1)
         jobs.offer { window?.let { gl!!.drop(it) }; window = s?.let { gl!!.window(it) }; still = true; done.countDown() }
@@ -55,9 +58,9 @@ class Screen(private val painter: CaptionPainter, private val player: Player) {
     }
 
     /** One moment as a picture, for the project list. */
-    fun picture(p: Project, t: Double, w: Int, h: Int, ready: (Bitmap) -> Unit) { jobs.offer {
+    fun picture(p: Project, t: Double, w: Int, h: Int, captions: Boolean = true, ready: (Bitmap) -> Unit) { jobs.offer {
         gl!!.use(null); val c = Canvas2(w, h)
-        stage!!.draw(p, t, w, h) { c.aim() }
+        stage!!.draw(p, t, w, h, captions) { c.aim() }
         ready(c.bitmap()); c.close(); still = true
     } }
 

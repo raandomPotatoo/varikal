@@ -28,7 +28,7 @@ class Decoder(private val folder: File) {
     }
 
     /** The sound if it is ready, without waiting. */
-    @Synchronized fun ready(path: String): FilePcm? = open[path] ?: place(path).takeIf { it.exists() }?.let { f -> FilePcm(f, false).also { open[path] = it } }
+    @Synchronized fun ready(path: String): FilePcm? = open[path] ?: (if (path.endsWith(".s16")) File(path) else place(path)).takeIf { it.exists() }?.let { f -> FilePcm(f, false).also { open[path] = it } }
 
     @Synchronized
     fun get(path: String, step: (Double) -> Unit = {}): FilePcm? {

@@ -47,14 +47,14 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private class Reel(val file: File, val mp4: Mp4, val video: Encoder, val surface: Surface, val window: EGLSurface, val w: Int, val h: Int, val sound: Encoder?) { @Volatile var first = 0L; var last = 0L; var heard = -1L }
     @Volatile private var reel: Reel? = null
     val filming get() = reel != null
-    private var small: Canvas2? = null; @Volatile private var peek: ((ByteArray) -> Unit)? = null; private var peeked = 0L
+    private var small: Canvas2? = null; @Volatile private var peek: ((ByteArray) -> Unit)? = null; private var peeked = 0L; @Volatile private var wide = 300
 
     init { on.post { try { gl = Gl(); stage = Stage(app.varikal.render.CaptionPainter(app.varikal.render.Fonts(context.assets, File("")))) ; texture = Gl.texture(true) } catch (e: MediaProblem) { problem(e.message!!) } } }
 
     fun screen(s: Surface?) { val done = java.util.concurrent.CountDownLatch(1); on.post { window?.let { gl.drop(it) }; window = s?.let { gl.window(it) }; done.countDown() }; done.await(1, java.util.concurrent.TimeUnit.SECONDS) }
 
-    /** Small pictures of what the camera sees, a few times a second. */
-    fun watch(use: ((ByteArray) -> Unit)?) { peek = use }
+    /** Small pictures of what the camera sees, a few times a second, with [side] pixels on the longer side. */
+    fun watch(side: Int = 300, use: ((ByteArray) -> Unit)?) { wide = side; peek = use }
 
     @OptIn(ExperimentalCamera2Interop::class)
     fun start(front: Boolean, rotation: Int) {
@@ -103,10 +103,10 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         val p = peek
         if (p != null && now - peeked > if (reel != null) 700_000_000L else 330_000_000L) {
             peeked = now; gl.use(null)
-            val k = 300f / maxOf(size.first, size.second); val w = (size.first * k).toInt(); val h = (size.second * k).toInt()
+            val k = wide.toFloat() / maxOf(size.first, size.second); val w = (size.first * k).toInt(); val h = (size.second * k).toInt()
             val c = small?.takeIf { it.w == w && it.h == h } ?: Canvas2(w, h).also { small?.close(); small = it }
             c.aim(); stage.plain(texture, true, turned(pick, turn, front), size, w, h)
-            val out = ByteArrayOutputStream(); c.bitmap().compress(Bitmap.CompressFormat.JPEG, 60, out); p(out.toByteArray())
+            val out = ByteArrayOutputStream(); c.bitmap().compress(Bitmap.CompressFormat.JPEG, if (wide > 400) 90 else 60, out); p(out.toByteArray())
         }
     }
 

@@ -47,7 +47,7 @@ android {
     // The fonts and the practice song are the PC program's own files, so there is one copy of each.
     sourceSets["main"].assets.srcDirs("src/main/assets", layout.buildDirectory.dir("shared"))
     androidResources { noCompress += listOf("mp4", "m4a") }
-    testOptions.unitTests { isIncludeAndroidResources = true; all { it.maxHeapSize = "2g"; it.systemProperty("robolectric.graphicsMode", "NATIVE") } }
+    testOptions.unitTests { isIncludeAndroidResources = true; all { it.maxHeapSize = "2g"; it.systemProperty("robolectric.graphicsMode", "NATIVE"); it.systemProperty("robolectric.pixelCopyRenderMode", "hardware") } }
     lint { abortOnError = true; checkReleaseBuilds = true }
 }
 
