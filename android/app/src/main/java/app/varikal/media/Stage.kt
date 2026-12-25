@@ -63,7 +63,7 @@ class Stage(private val painter: CaptionPainter) {
     private fun canvas(w: Int, h: Int, now: Canvas2?): Canvas2 = if (now != null && now.w == w && now.h == h) now else { now?.close(); Canvas2(w, h) }
 
     /** Draws the project at [t]. [out] makes the target ready, whose size is [w] by [h]. */
-    fun draw(p: Project, t: Double, w: Int, h: Int, captions: Boolean = true, frame: Frame = p.frame, out: () -> Unit) {
+    fun draw(p: Project, t: Double, w: Int, h: Int, captions: Boolean = true, frame: Frame = p.frame, now: () -> Double = { t }, out: () -> Unit) {
         GLES30.glDisable(GLES30.GL_BLEND)
         val s = p.shotAt(t)
         val b = canvas(w, h, base).also { base = it }
@@ -72,7 +72,7 @@ class Stage(private val painter: CaptionPainter) {
         else { b.aim(); GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT) }
         out(); GLES30.glViewport(0, 0, w, h)
         finish(b, p.grade, w, h)
-        if (captions && p.cues.isNotEmpty()) words(p, t, w, h)
+        if (captions && p.cues.isNotEmpty()) words(p, now(), w, h)      // a slow phone may have needed a while for the picture
     }
 
     /** One picture with no project around it, such as the camera's. */

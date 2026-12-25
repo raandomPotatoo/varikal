@@ -22,7 +22,7 @@ object Separate {
 
     class Demucs(model: File) : Lift, AutoCloseable {
         private val env = OrtEnvironment.getEnvironment()
-        private val session = env.createSession(model.path, OrtSession.SessionOptions().apply { setIntraOpNumThreads(max(2, min(4, Runtime.getRuntime().availableProcessors() / 2))); setMemoryPatternOptimization(false) })
+        private val session = env.createSession(model.path, OrtSession.SessionOptions().apply { addConfigEntry("mlas.disable_kleidiai", "1"); setIntraOpNumThreads(max(2, min(4, Runtime.getRuntime().availableProcessors() / 2))); setMemoryPatternOptimization(false) })
         override fun voice(x: Array<FloatArray>): Array<FloatArray> {
             val b = FloatBuffer.allocate(2 * N); b.put(x[0]).put(x[1]); b.flip()
             OnnxTensor.createTensor(env, b, longArrayOf(1, 2, N.toLong())).use { t -> session.run(mapOf("mix" to t), setOf("stems")).use { r ->

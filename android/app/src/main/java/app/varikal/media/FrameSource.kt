@@ -125,7 +125,7 @@ class VideoSource(private val path: String) : FrameSource {
         if (over) return shown != Long.MIN_VALUE
         var hold = waiting; var holdAt = waitingAt; waiting = -1
         if (hold >= 0 && holdAt > want && shown != Long.MIN_VALUE) { waiting = hold; return true }
-        val until = System.nanoTime() + 4_000_000_000
+        var until = System.nanoTime() + 4_000_000_000
         while (System.nanoTime() < until) {
             if (!fed) {
                 val i = codec.dequeueInputBuffer(0)
@@ -136,6 +136,7 @@ class VideoSource(private val path: String) : FrameSource {
             }
             val o = codec.dequeueOutputBuffer(info, 4000)
             if (o < 0) continue
+            until = System.nanoTime() + 4_000_000_000      // slow is fine; only a decoder that says nothing is given up
             val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             if (end && info.size == 0) { codec.releaseOutputBuffer(o, false); over = true; if (hold >= 0) show(hold, holdAt); return shown != Long.MIN_VALUE }
             // Of two neighbours, the later one is shown only once its time has come.

@@ -104,7 +104,7 @@ class PcLink(code: String, private val say: (Event) -> Unit) {
     fun start() {
         val listen = Thread {
             var n = 0; var met = false; var lost = false
-            while (going) try {
+            try { while (going) try {
                 if (!met) { clock(); words(); tell("ready"); met = true; say(Event.State("Ready")) }
                 val m = get("next?after=$n")
                 if (lost) { lost = false; say(Event.State("Ready")) }
@@ -119,7 +119,10 @@ class PcLink(code: String, private val say: (Event) -> Unit) {
                     "stop" -> say(Event.Stop(m["keep"]?.jsonPrimitive?.content == "true"))
                     "words" -> words()
                 }
-            } catch (_: IOException) { if (!lost) say(Event.Lost); lost = true; Thread.sleep(700) }
+            } catch (e: Exception) {      // no network, or an answer that makes no sense
+                if (e is InterruptedException || !going) break
+                if (!lost) say(Event.Lost); lost = true; Thread.sleep(700)
+            } } catch (_: InterruptedException) {}
         }
         val drift = Thread { try { while (going) { Thread.sleep(20_000); if (!filming) clock() } } catch (_: InterruptedException) {} }
         threads = listOf(listen, drift); threads.forEach { it.isDaemon = true; it.start() }

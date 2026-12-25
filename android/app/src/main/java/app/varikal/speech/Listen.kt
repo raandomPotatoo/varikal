@@ -19,7 +19,8 @@ import kotlin.math.sqrt
 /** Turns singing into the likelihood of every letter of one language, 50 times a second. */
 class Listener(model: File, letters: List<String>, private val lang: String, threads: Int = max(2, min(4, Runtime.getRuntime().availableProcessors() / 2))) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
-    private val session = env.createSession(model.path, OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads); setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) })
+    // The special kernels for the newest ARM processors gave wrong letters when tried with this file, so they stay off.
+    private val session = env.createSession(model.path, OrtSession.SessionOptions().apply { addConfigEntry("mlas.disable_kleidiai", "1"); setIntraOpNumThreads(threads); setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) })
     private val all = letters.size
     private val keep = keep(letters, lang)
     val names = keep.map { letters[it] }

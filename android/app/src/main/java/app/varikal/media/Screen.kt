@@ -51,7 +51,7 @@ class Screen(private var painter: CaptionPainter, private val player: Player) {
         val p = project ?: return; val w = window ?: return; val g = gl!!; val t = player.position
         g.use(w); val (wide, high) = g.size(w)
         if (wide < 2 || high < 2) return
-        stage!!.draw(p, t, wide, high, frame = frame ?: p.frame) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
+        stage!!.draw(p, t, wide, high, frame = frame ?: p.frame, now = { player.position }) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
         problem = stage!!.problem
         g.show(w)
         if (player.playing) stage!!.prepare(p, t)

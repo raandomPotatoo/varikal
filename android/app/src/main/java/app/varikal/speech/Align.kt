@@ -155,8 +155,8 @@ object Align {
     }
 
     /** Times (English letters, own script) words. Returns the words, which of them end a line, and how many lines were left out. */
-    fun timeLines(sounds: Array<FloatArray>, lang: String, voice: FloatArray, lines: List<List<Pair<String, String>>>, partial: Boolean, isolated: Boolean): Triple<List<Word>, Set<Int>, Int> {
-        val spans = viterbi(sounds, lines.map { l -> l.map { Sounds.of(it.first, lang).ifEmpty { listOf(STAR) } } }, partial, starCost = Sounds.STAR_COST)
+    fun timeLines(sounds: Array<FloatArray>, lang: String, voice: FloatArray, lines: List<List<Pair<String, String>>>, partial: Boolean, isolated: Boolean, starCost: Double = Sounds.STAR_COST): Triple<List<Word>, Set<Int>, Int> {
+        val spans = viterbi(sounds, lines.map { l -> l.map { Sounds.of(it.first, lang).ifEmpty { listOf(STAR) } } }, partial, starCost = starCost)
         val words = mutableListOf<Word>(); val ends = mutableSetOf<Int>()
         var skipped = 0
         lines.zip(spans) { line, found ->
