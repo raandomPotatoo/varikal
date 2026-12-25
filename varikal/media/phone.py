@@ -10,7 +10,9 @@ Everything here runs in the server's own threads; ``PhoneLink`` calls
 
 from __future__ import annotations
 
+import base64
 import datetime
+import hashlib
 import ipaddress
 import json
 import re
@@ -314,6 +316,16 @@ class PhoneLink:
 
     def url(self, place: str = "") -> str:
         return f"{'https' if self.secure else 'http'}://{place or self.places[0]}:{self.port}/{self.secret}/"
+
+    def code(self, place: str = "") -> str:
+        """What the QR code says: the address and, for the Varikal app, how to know this computer's certificate.
+
+        Browsers keep what comes after the # to themselves, so for them it is just the address.
+        """
+        if not self.secure:
+            return self.url(place)
+        cert = ssl.PEM_cert_to_DER_cert(certificate(self._names)[0].read_text("ascii"))
+        return f"{self.url(place)}#{base64.urlsafe_b64encode(hashlib.sha256(cert).digest()[:16]).decode().rstrip('=')}"
 
     def cable(self) -> str:
         """This computer's address on the USB cable, or nothing while no phone shares its connection there."""

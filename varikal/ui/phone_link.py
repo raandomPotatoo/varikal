@@ -228,8 +228,9 @@ class PhonePanel(QWidget):
             self._show_code()
 
     def _show_code(self):
-        url = self.phone.link.url(self._wired or self.place.currentText())
-        self.tile.show_code(url)
+        place = self._wired or self.place.currentText()
+        url = self.phone.link.url(place)
+        self.tile.show_code(self.phone.link.code(place))
         self.tile.say()
         self.address.setText(url.replace("/", "/\u200b"))       # lets the long address wrap
 

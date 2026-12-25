@@ -1,0 +1,85 @@
+package app.varikal
+
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.varikal.audio.*
+import app.varikal.core.*
+import app.varikal.media.*
+import app.varikal.render.*
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.abs
+
+/** Runs the real decoders, graphics and encoders of a device on the practice song. */
+@RunWith(AndroidJUnit4::class)
+class EngineTest {
+    private val c = InstrumentationRegistry.getInstrumentation().targetContext
+    private val dir = File(c.getExternalFilesDir(null), "test").apply { mkdirs() }
+    private val song = File(dir, "ml.mp4")
+    private lateinit var painter: CaptionPainter
+    private val decoder = Decoder(File(dir, "sound")); private val kitchen = Kitchen(File(dir, "kitchen")) { decoder.get(it) }
+
+    @Before fun prepare() {
+        c.assets.open("example/ml.mp4").use { i -> song.outputStream().use { i.copyTo(it) } }
+        painter = CaptionPainter(Fonts(c.assets, File(dir, "fonts")))
+    }
+
+    private fun project() = Project(song.path).apply {
+        val long = Probe.info(song.path).duration; shots[0].end = long; sounds[0].end = long
+        cues = JSON.parseToJsonElement(c.assets.open("example/songs.json").reader().readText()).jsonObject["ml"]!!.jsonArray.map { l -> Cue.of(l.jsonArray.map { w -> Word(w.jsonArray[0].jsonPrimitive.content, w.jsonArray[2].jsonPrimitive.double, w.jsonArray[3].jsonPrimitive.double) }) }.toMutableList()
+    }
+
+    private fun draw(p: Project, t: Double, w: Int, h: Int): Bitmap { val gl = Gl(); val s = Stage(painter); val f = Canvas2(w, h); s.draw(p, t, w, h) { f.aim() }; assertNull(s.problem); return f.bitmap().also { s.close(); f.close(); gl.close() } }
+    private fun keep(b: Bitmap, name: String) = File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    private fun off(a: Bitmap, b: Bitmap): Double { var s = 0L; var n = 0; for (y in 0 until a.height step 5) for (x in 0 until a.width step 5) { val p = a.getPixel(x, y); val q = b.getPixel(x, y); for (k in listOf(0, 8, 16)) s += abs((p shr k and 255) - (q shr k and 255)); n += 3 }; return s.toDouble() / n }
+
+    @Test fun framesAreRight() {
+        val p = project(); val i = Probe.info(song.path); Log.i("VK", "info $i")
+        keep(draw(p, 6.0, i.width / 2, i.height / 2), "plain")
+        p.grade = Grade(warmth = 40.0, contrast = 20.0, vignette = 60.0, saturation = 20.0, sharpness = 30.0); p.style = lookOf("Karaoke")
+        keep(draw(p, 6.0, i.width / 2, i.height / 2), "graded")
+        p.grade = Grade(); p.frame = Frame("1:1", "blur"); p.shots[0].turn = 90; keep(draw(p, 6.0, 540, 540), "turned")
+        p.shots[0].turn = 0; p.shots[0].mirror = true; p.shots[0].zoom = .7; p.shots[0].x = .1; p.frame = Frame("16:9", "crop"); keep(draw(p, 6.0, 960, 540), "zoomed")
+        // Any moment must look the same whether it is reached by playing or by jumping.
+        val gl = Gl(); val s = Stage(painter); val f = Canvas2(270, 480); val q = project()
+        fun at(t: Double): Bitmap { s.draw(q, t, 270, 480) { f.aim() }; return f.bitmap() }
+        val later = at(9.0); at(2.0); for (k in 0..12) at(8.5 + k * .04); at(8.96); val again = at(9.0); assertTrue("jump and play differ by ${off(later, again)}", off(later, again) < .5)
+        assertTrue("a second apart is not the same", off(later, at(1.0)) > 1); s.close(); gl.close()
+    }
+
+    @Test fun savingWorks() {
+        val p = project(); Edit.cut(p, 4.0); Edit.cut(p, 8.0); Edit.delete(p, p.shots[1].id); p.fx = AudioFx(reverb = .2); p.shots[0].fadeIn = .5
+        val out = File(dir, "saved.mp4"); out.delete(); val t0 = System.nanoTime(); val seen = mutableListOf<Double>()
+        Export.save(p, SaveOptions("small", start = 1.0, end = 6.0), out, kitchen, painter) { f, _ -> seen += f }
+        val i = Probe.info(out.path); Log.i("VK", "saved $i in ${(System.nanoTime() - t0) / 1e9} s, ${out.length()} bytes")
+        assertEquals(5.0, i.duration, .08); assertTrue(i.hasAudio); assertEquals(1.0, seen.last(), 0.0); assertEquals(seen, seen.sorted())
+        // The saved picture at 3.5 s is the project at 4.5 s, and the saved sound the project's sound.
+        val back = draw(Project(out.path).apply { shots[0].end = i.duration }, 3.51, i.width, i.height); val want = draw(p, 4.51, i.width, i.height)
+        keep(back, "saved"); keep(want, "wanted"); assertTrue("saved and shown differ by ${off(back, want)}", off(back, want) < 6)
+        val a = decoder.get(out.path)!!.mono(16000); val b = Output(kitchen.sound(p, p.length(Probe.info(song.path)))!!, p.fx); val x = Array(2) { FloatArray(b.frames) }; b.read(0, x, b.frames)
+        val (by, sure) = Measure.offset(MemPcm(x).mono(16000), a); Log.i("VK", "sound is $by s in, sure $sure"); assertEquals(1.0, by, .03); assertTrue(sure > .8)
+        assertTrue(File(dir, "saved.mp4.part").exists().not())
+    }
+
+    @Test fun soundDecodes() {
+        val s = decoder.get(song.path)!!; val l = Probe.info(song.path).duration; assertEquals(l, s.frames / 48000.0, .1); Log.i("VK", "loudness ${Measure.loudness(s)}"); assertNotNull(Measure.loudness(s))
+        val wav = File(dir, "a.m4a"); c.assets.open("example/music.m4a").use { i -> wav.outputStream().use { i.copyTo(it) } }
+        assertTrue(decoder.get(wav.path)!!.frames > 48000); assertFalse(Probe.info(wav.path).hasVideo)
+        try { val bad = File(dir, "bad.mp4"); bad.writeText("no"); Probe.info(bad.path); fail() } catch (e: MediaProblem) { Log.i("VK", "${e.message}") }
+    }
+
+    @Test fun clockFollowsTheSound() {
+        val p = Player(); p.use(decoder.get(song.path), AudioFx(), 15.0); p.seek(2.0); assertEquals(2.0, p.position, 0.0); p.play(); val t = System.nanoTime(); Thread.sleep(2500)
+        val gone = (System.nanoTime() - t) / 1e9; val at = p.position - 2; Log.i("VK", "after $gone s the clock says $at"); p.pause(); assertTrue(at > gone * .3 && at < gone + .1)
+        val q = p.position; Thread.sleep(200); assertEquals(q, p.position, 0.0)
+        val silent = Player(); silent.use(null, AudioFx(tempo = 2.0), 15.0); silent.play(); Thread.sleep(500); assertEquals(1.0, silent.position, .25); silent.close()
+    }
+
+    private fun lookOf(name: String) = Style().merged(LOOKS.getValue(name).mapValues { (_, v) -> when (v) { is Boolean -> JsonPrimitive(v); is Number -> JsonPrimitive(v); else -> JsonPrimitive("$v") } })
+}
