@@ -5,30 +5,35 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QRectF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..core.paths import projects_dir
-from ..media import audio, mix, phone
+from ..media import audio, cable, mix, phone
 from . import soft, theme
 from .chrome import SoftDialog
-from .widgets import button, label
+from .widgets import Segmented, button, label
 
+# What to do for each use, after the phone and the computer can reach each other.
 HOW = {
-    "camera": "<b>1.</b> Use the same Wi-Fi on the phone and this computer.<br><b>2.</b> Scan the code and open the link.<br>"
-              "<b>3.</b> The phone warns that the page is not private. It is this computer, so go on:<br>"
+    "camera": "Scan the code and open the link. The phone warns that the page is not private. It is this computer, so go on:<br>"
               "iPhone: <i>Show Details, visit this website</i><br>Android: <i>Advanced, Proceed</i>",
     "ready": "The camera is on. Press Record and sing: the phone starts and stops by itself.<br><br>"
              "The lyrics also scroll on the phone, close to its camera, so you can look at it while you sing.",
-    "clip": "<b>1.</b> Use the same Wi-Fi on the phone and this computer, and scan the code.<br>"
-            "<b>2.</b> Start filming in the phone's camera app, then press Record here and sing.<br>"
-            "<b>3.</b> Stop both. Choose the video on the phone's page. It is lined up by its sound.",
-    "send": "Put the phone on the same Wi-Fi as this computer, scan the code with its camera and open the link. Then choose a video there.",
-    "give": "Put the phone on the same Wi-Fi as this computer, scan the code with its camera and open the link. "
-            "Save the video there and post it from the app.",
+    "clip": "Scan the code. Start filming in the phone's camera app, press Record here and sing. Stop both, then choose the video on the "
+            "phone's page. It is lined up by its sound.",
+    "send": "Scan the code with the phone's camera, open the link and choose a video there.",
+    "give": "Scan the code with the phone's camera and open the link. Save the video there and post it from the app.",
 }
-FIREWALL = "If the page does not open, allow Varikal in the Windows message about private networks, and check that both use the same Wi-Fi."
+WIFI = "Use the same Wi-Fi on the phone and this computer."
+CABLE = "The cable is connected."
+PLUG = ("Connect the phone with a USB cable that carries data, then turn on:<br>"
+        "Android: <i>Settings, Hotspot and tethering, USB tethering</i><br>"
+        "iPhone: <i>Settings, Personal Hotspot, Allow Others to Join</i>. Windows also needs Apple's iTunes for this.")
+FIREWALL = "If the page does not open, allow Varikal in the Windows message about networks, and check that both use the same Wi-Fi."
+FIREWALL_CABLE = ("If the page does not open, allow Varikal on public networks too: Windows often counts the cable as one. "
+                  "While the cable is shared, this computer may use the phone's mobile data.")
 
 
 class Phone(QObject):
@@ -82,6 +87,10 @@ class PhoneTile(QWidget):
         self.picture = QImage()
         self.update()
 
+    def show_nothing(self):
+        self.code, self.picture = None, QImage()
+        self.update()
+
     def show_picture(self, data: bytes):
         img = QImage.fromData(data, "JPEG")
         if not img.isNull():
@@ -105,7 +114,12 @@ class PhoneTile(QWidget):
             to.moveCenter(inner.center())
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             p.drawImage(to, self.picture)
-        elif self.code is not None:
+        elif self.code is None:
+            theme_icon = theme.pixmap("mobile", theme.MUTED, 56, self.devicePixelRatioF())
+            p.setOpacity(0.55)
+            p.drawPixmap(QRectF(inner.center().x() - 28, inner.center().y() - 40, 56, 56).toRect(), theme_icon)
+            p.setOpacity(1)
+        else:
             p.fillRect(inner, QColor("white"))          # codes are read best in black on white, in the dark look too
             step = int(min(inner.width(), inner.height()) // self.code.width())
             side = step * self.code.width()
@@ -140,6 +154,17 @@ class PhonePanel(QWidget):
         row.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(6)
+        self.by = Segmented({"wifi": "Wi-Fi", "usb": "USB cable"},
+                            {"wifi": "The phone and this computer are on the same Wi-Fi",
+                             "usb": "The phone is connected with a cable and shares its connection.\nSteadier than Wi-Fi, and it works where there is none"})
+        self.by.set("usb" if cable.supported() and QSettings().value("phone_by", "wifi", str) == "usb" else "wifi")
+        self.by.changed.connect(self._change_way)
+        self.by.setVisible(cable.supported())
+        self.way_changed = lambda: None             # a window may want to change its own text too
+        self._wired, self._linked = "", False
+        self._look = QTimer(self, interval=1500)    # notices the cable going in or out
+        self._look.timeout.connect(self._show_way)
+        col.addWidget(self.by)
         self.how = label("", "muted", True)
         self.how.setTextFormat(Qt.TextFormat.RichText)
         self.address = label("", "", True)
@@ -161,22 +186,49 @@ class PhonePanel(QWidget):
         try:
             self.phone = Phone(mode, self, **more)
         except (OSError, ImportError) as e:
-            self.tile.code = None
+            self.tile.show_nothing()
             self.how.setText("")
             return f"The connection for the phone could not be opened. {e}"
         self.phone.said.connect(self._heard)
         self._way = text or mode
-        self.how.setText(HOW[self._way])
-        self.address.show()
-        self.how.setToolTip(FIREWALL)
+        self._linked = False
         self.place.clear()
         self.place.addItems(self.phone.link.places)
-        self.place.setVisible(self.place.count() > 1)
-        self._show_code()
+        self._show_way(True)
+        self._look.start()
         return ""
 
+    @property
+    def hint(self) -> str:
+        """What to try when the phone cannot open the page."""
+        return FIREWALL_CABLE if self.by.value() == "usb" else FIREWALL
+
+    def _change_way(self, way: str):
+        QSettings().setValue("phone_by", way)
+        self._show_way(True)
+        self.way_changed()
+
+    def _show_way(self, always: bool = False):
+        """The code and steps for the way chosen, or how to plug in while the cable is not there."""
+        if self.phone is None or self._linked:
+            return              # a connected phone needs no code, and must not lose its picture
+        usb = self.by.value() == "usb"
+        wired = self.phone.link.cable() if usb else ""
+        if not always and wired == self._wired:
+            return
+        self._wired = wired
+        self.how.setToolTip(self.hint)
+        self.how.setText(PLUG if usb and not wired else f"{CABLE if usb else WIFI} {HOW[self._way]}")
+        self.address.setVisible(bool(wired) or not usb)
+        self.place.setVisible(not usb and self.place.count() > 1)
+        if usb and not wired:
+            self.tile.show_nothing()
+            self.tile.say("Waiting for the cable")
+        else:
+            self._show_code()
+
     def _show_code(self):
-        url = self.phone.link.url(self.place.currentText())
+        url = self.phone.link.url(self._wired or self.place.currentText())
         self.tile.show_code(url)
         self.tile.say()
         self.address.setText(url.replace("/", "/\u200b"))       # lets the long address wrap
@@ -186,15 +238,16 @@ class PhonePanel(QWidget):
             self.tile.show_picture(value)
             return
         if kind == "here":
-            if not value:
-                self._show_code()
-                self.how.setText(HOW[self._way])
-                self.address.show()
-            self.tile.say("Connected" if value else "")
+            self._linked = value
+            if value:
+                self.tile.say("Connected")
+            else:
+                self._show_way(True)
         elif kind == "ready":
             self.tile.say("Camera ready")
             self.how.setText(HOW["ready"])
             self.address.hide()
+            self.place.hide()
         elif kind == "filming":
             self.tile.say("Filming", True)
         elif kind == "sending":
@@ -206,6 +259,7 @@ class PhonePanel(QWidget):
         self.said.emit(kind, value)
 
     def shut(self):
+        self._look.stop()
         if self.phone is not None:
             old, self.phone = self.phone, None
             old.close()
@@ -273,7 +327,8 @@ class PhoneDialog(SoftDialog):
             problem = self.panel.open("give", give=Path(give), give_text=text)
         else:
             problem = self.panel.open("clip", "send", folder=Path(folder) if folder else projects_dir())
-        self.status.setText(problem or FIREWALL)
+        self.panel.way_changed = lambda: self.status.setText(self.panel.hint)
+        self.status.setText(problem or self.panel.hint)
 
     def _heard(self, kind: str, value):
         if kind == "given":

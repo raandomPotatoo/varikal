@@ -197,7 +197,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         A("record", "Record", "mic", self.open_recorder, "R", "Record a microphone over the video")
         A("karaoke", "Karaoke", "stage", self.open_karaoke, "Ctrl+K", "Sing to the music in your headphones and record your voice, with your phone as the camera if you like")
         A("separate", "Separate singer and music", "", self.separate, "", "Make two tracks from the song, so you can silence the singer or the music")
-        A("from_phone", "Get a video from your phone…", "mobile", self.open_from_phone, "", "Scan a code and send a video from the phone over your Wi-Fi")
+        A("from_phone", "Get a video from your phone…", "mobile", self.open_from_phone, "", "Scan a code and send a video from the phone, over your Wi-Fi or a USB cable")
         A("clean", "Clean up the sound", "", self.clean_sound, "", "Less noise, pops, clicks and rumble, and softer s sounds")
         A("speed", "Clip speed and fades", "", lambda: self.inspector.show_page("Sync"), "", "Play the chosen clip slower or faster")
         A("turn", "Turn the picture right", "", lambda: self.inspector.shape._turn(90), "", "A quarter turn, for the chosen clip or all of them")

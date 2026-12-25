@@ -248,7 +248,8 @@ def guides(w) -> dict[str, Guide]:
             Step("Listen and polish", "Your take has its own lane in the timeline. Set its volume under Sound, Sync, and its sound under Sound, Effects.",
                  lambda: w.inspector, page("Sync"))]),
         "Film with your phone": Guide("Karaoke", "The phone films while you sing, and its video joins the project in time with your voice.", [
-            Step("Same Wi-Fi", "The phone and this computer must be on the same network. The video goes straight from one to the other, not through the internet.", tool("karaoke")),
+            Step("Wi-Fi or cable", "Use the same Wi-Fi on both, or choose USB cable and turn on USB tethering on the phone. The video goes straight from one to the "
+                 "other, not through the internet.", tool("karaoke")),
             Step("Choose Phone camera", "In the Karaoke window, press Phone camera and scan the code with the phone.", tool("karaoke")),
             Step("Accept the warning", "The phone says the page is not private, because this computer made its own certificate. On an iPhone press Show Details, "
                  "then visit this website. On Android press Advanced, then Proceed.", tool("karaoke")),

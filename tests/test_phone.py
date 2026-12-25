@@ -329,3 +329,50 @@ def test_separated_parts_replace_the_song(window, tmp_path):
     assert p.sung().name == "Singer"
     window.doc.undo()
     assert len(p.sounds) == 1 or len(window.doc.project.sounds) == 1
+
+
+# --- by cable ---------------------------------------------------------------------
+def test_a_phone_on_the_cable_is_told_by_its_driver(tmp_path, monkeypatch):
+    from varikal.media import cable
+    for name, driver in (("lo", ""), ("eth0", "e1000"), ("usb0", "rndis_host")):
+        (tmp_path / "net" / name / "device").mkdir(parents=True)
+        if driver:
+            (tmp_path / "drivers" / driver).mkdir(parents=True)
+            (tmp_path / "net" / name / "device" / "driver").symlink_to(tmp_path / "drivers" / driver)
+    asked = []
+    import fcntl
+    monkeypatch.setattr(fcntl, "ioctl", lambda s, n, name: asked.append(name[:4]) or b"\0" * 20 + bytes([192, 168, 42, 7]) + b"\0" * 8)
+    assert cable._linux(tmp_path / "net") == ["192.168.42.7"] and asked == [b"usb0"]
+    real = ("Remote NDIS based Internet Sharing Device", "UsbNcm Host Device", "Apple Mobile Device Ethernet #2", "SAMSUNG Mobile USB Remote NDIS Network Device")
+    assert all(cable.NAMES.search(n) for n in real)
+    assert not any(cable.NAMES.search(n) for n in ("Intel(R) Wi-Fi 6 AX200", "TAP-Windows Adapter V9", "Realtek PCIe GbE", "Hyper-V Virtual Ethernet"))
+
+
+def test_the_code_appears_when_the_cable_does(window, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from varikal.media import cable
+    from varikal.ui.phone_link import PhonePanel
+    plugged = []
+    monkeypatch.setattr(cable, "addresses", lambda: list(plugged))
+    panel = PhonePanel()
+    panel.show()
+    assert panel.open("camera") == "" and panel.tile.code is not None
+    panel.by._buttons["usb"].click()
+    assert panel.tile.code is None and "USB tethering" in panel.how.text() and panel.address.isHidden()
+    plugged.append("127.0.0.2")
+    panel._show_way()
+    assert panel.tile.code is not None and "127.0.0.2" in panel.address.text()
+    der = ssl.get_server_certificate(("127.0.0.1", panel.phone.link.port))         # the new address is in the certificate at once
+    from cryptography import x509
+    names = x509.load_pem_x509_certificate(der.encode()).extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert "127.0.0.2" in map(str, names.get_values_for_type(x509.IPAddress))
+    panel._heard("here", True)
+    plugged.clear()
+    panel._show_way()
+    assert panel.tile.code is not None                      # a phone that is talking keeps its place
+    panel._heard("here", False)
+    assert panel.tile.code is None
+    panel.shut()
+    again = PhonePanel()
+    assert again.by.value() == "usb"
+    QSettings().setValue("phone_by", "wifi")

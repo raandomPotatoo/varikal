@@ -100,7 +100,7 @@ Each take is added in step, cleaned and given some room. Use wired headphones if
 
 ### Film with your phone
 
-The phone and the computer must be on the same Wi-Fi. Nothing is installed on the phone and the video does not go through the internet.
+Use the same Wi-Fi on both, or a **USB cable**. Nothing is installed on the phone and the video does not go through the internet.
 
 - **Phone camera:** scan the code in the Karaoke window. The phone warns that the page is not private, because the computer made its own
   certificate; go on to the page and allow the camera. **Record** on the computer then starts the phone too. The lyrics scroll on both.
@@ -108,7 +108,11 @@ The phone and the computer must be on the same Wi-Fi. Nothing is installed on th
 - **Phone's own app:** film with the normal camera app, then send the clip through the page. No warning, and the best picture your phone can make.
 - **File > Get a video from your phone** does the same for any video.
 
-The first time, Windows asks whether Varikal may use the network: allow *private networks*.
+**With a cable:** choose *USB cable* beside the code, plug the phone in, and share its connection: *USB tethering* on Android, *Personal Hotspot*
+on an iPhone (Windows then also needs iTunes, for Apple's driver). The code appears once the cable is ready. While it is shared, the computer may
+use the phone's mobile data.
+
+The first time, Windows asks whether Varikal may use the network: allow *private networks*, and for the cable *public networks* too.
 
 ## Scrolling lyrics
 

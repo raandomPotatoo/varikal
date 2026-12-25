@@ -1,4 +1,4 @@
-"""A phone as a camera, over the home network.
+"""A phone as a camera, over the home network or a USB cable.
 
 A tiny web server on this computer gives the phone a page, takes in what it
 films and can hand it a finished video. Nothing goes through the internet.
@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import numpy as np
 
 from ..core.paths import ASSETS, data_dir
+from . import cable
 from .ffmpeg import run
 from .probe import VIDEO_TYPES, MediaError, probe
 
@@ -51,6 +52,8 @@ def addresses() -> list[str]:
         found += socket.gethostbyname_ex(socket.gethostname())[2]
     except OSError:
         pass
+    wired = cable.addresses()
+    found = [a for a in found if a not in wired] or found
     good = [a for a in dict.fromkeys(found) if (ip := ipaddress.ip_address(a)).is_private and not ip.is_loopback and not ip.is_link_local]
     return sorted(good, key=lambda a: (a != found[0], not a.startswith("192.168."))) or ["127.0.0.1"]
 
@@ -293,10 +296,12 @@ class PhoneLink:
         self._takes: dict[str, dict] = {}
         self._lock = threading.Lock()
         self.places = addresses()
+        self._names = [*self.places, *cable.addresses()]
         context = None
         if mode == "camera":
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(*certificate(self.places))
+            context.load_cert_chain(*certificate(self._names))
+        self._context = context
         for port in (PORTS[bool(context)], 0):
             try:
                 self._server = _Server(port, self, context)
@@ -309,6 +314,14 @@ class PhoneLink:
 
     def url(self, place: str = "") -> str:
         return f"{'https' if self.secure else 'http'}://{place or self.places[0]}:{self.port}/{self.secret}/"
+
+    def cable(self) -> str:
+        """This computer's address on the USB cable, or nothing while no phone shares its connection there."""
+        found = cable.addresses()
+        if found and self._context and found[0] not in self._names:
+            self._names.append(found[0])
+            self._context.load_cert_chain(*certificate(self._names))       # new connections use it from now on
+        return found[0] if found else ""
 
     def close(self):
         with self._new:
