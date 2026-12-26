@@ -87,7 +87,7 @@ private fun Told(s: Studio, modifier: Modifier) {
 private fun Working(w: Work) {
     BackHandler { }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)).clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { }, Alignment.Center) {
-        Card(Modifier.widthIn(max = 420.dp).padding(24.dp).fillMaxWidth(), 22.dp) { Title(w.title, size = 19.sp); Bar(w.share); Row { Note(w.note.ifEmpty { "One moment" }, Modifier.weight(1f)); if (w.share >= 0) Note("${(w.share * 100).toInt()} %") }; Press("Stop", Modifier.align(Alignment.End)) { w.stop() } } }
+        Column(Modifier.widthIn(max = 420.dp).padding(24.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(look.float).padding(22.dp), Arrangement.spacedBy(12.dp)) { Title(w.title, size = 19.sp); Bar(w.share); Row { Note(w.note.ifEmpty { "One moment" }, Modifier.weight(1f)); if (w.share >= 0) Note("${(w.share * 100).toInt()} %") }; Press("Stop", Modifier.align(Alignment.End)) { w.stop() } } }
 }
 
 @Composable

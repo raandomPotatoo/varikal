@@ -32,7 +32,7 @@ class Listener(model: File, letters: List<String>, private val lang: String, thr
     fun hear(voice: FloatArray, stop: () -> Boolean = { false }, step: (Double) -> Unit = {}): Array<FloatArray> {
         val total = max(1, voice.size / HOP)
         val out = Array(total) { FloatArray(names.size) { -12f }.also { it[0] = 0f } }
-        var a = 0
+        var a = 0; step(0.0)
         while (a < voice.size) {
             if (stop()) throw InterruptedException()
             val lo = max(0, a - MARGIN); val hi = min(voice.size, a + CHUNK + MARGIN)

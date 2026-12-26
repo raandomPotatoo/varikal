@@ -56,36 +56,38 @@ fun Editor(s: Studio) {
     if (full) { Box(Modifier.fillMaxSize().background(Color.Black)) { Preview(s, time, Modifier.fillMaxSize(), bare = true)
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp), Arrangement.spacedBy(12.dp)) { val on by rememberPlaying(s); Round(if (on) "pause" else "play", if (on) "Pause" else "Play") { toggle(s) }; Round("close", "Close full screen") { full = false } } }
         androidx.activity.compose.BackHandler { full = false }; return }
-    BoxWithConstraints(Modifier.fillMaxSize().page().safeDrawingPadding().imePadding()) {
+    // The keyboard must not change which layout is used: the box being typed in would vanish. It gets most of the room instead.
+    @OptIn(ExperimentalLayoutApi::class) val typing = WindowInsets.isImeVisible && s.tab.isNotEmpty()
+    BoxWithConstraints(Modifier.fillMaxSize().page().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
         val wide = maxWidth > maxHeight * 1.05f && maxWidth >= 560.dp; val short = maxHeight < 520.dp; val high = maxHeight; val narrow = maxWidth < 360.dp; val dock = s.guide != null && high >= 700.dp
-        if (!wide) Column(Modifier.fillMaxSize()) {
+        if (!wide) Column(Modifier.fillMaxSize().imePadding()) {
             Top(s, narrow)
             if (dock) Step(s, Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp))
-            Preview(s, time, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp))
-            Transport(s, time, narrow) { full = true }
+            Preview(s, time, (if (typing) Modifier.height(72.dp) else Modifier.weight(1f)).fillMaxWidth().padding(horizontal = 14.dp))
+            if (!typing) Transport(s, time, narrow) { full = true }
             if (s.tapping != null) TapPad(s)
             else if (s.tab.isEmpty()) { Timeline(s, zoom, { time.value }, Modifier.fillMaxWidth().padding(horizontal = 10.dp).height((high * .27f).coerceIn(150.dp, 330.dp))); Tools(s, zoom) }
             else {
                 var share by remember { mutableFloatStateOf(s.prefs.getFloat("panel", .44f)) }
                 Box(Modifier.fillMaxWidth().height(20.dp).semantics { contentDescription = "Drag to make the panel larger or smaller" }.pointerInput(high) { detectVerticalDragGestures(onDragEnd = { s.prefs.edit().putFloat("panel", share).apply() }) { c, dy -> c.consume(); share = (share - dy / high.toPx()).coerceIn(.25f, .66f) } }, Alignment.Center) {
                     Box(Modifier.size(44.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(look.faint)) }
-                Panel(s, time, Modifier.fillMaxWidth().height(high * if (dock) share.coerceAtMost(.34f) else share))
+                Panel(s, time, if (typing) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(high * if (dock) share.coerceAtMost(.34f) else share))
             }
-            Tabs(s, narrow = narrow)
-        } else Row(Modifier.fillMaxSize()) {
+            if (!typing) Tabs(s, narrow = narrow)
+        } else Row(Modifier.fillMaxSize().imePadding()) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Top(s, false)
                 if (dock) Step(s, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 14.dp).padding(bottom = 8.dp))
                 Preview(s, time, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp))
-                Transport(s, time) { full = true }
-                if (!short) { if (s.tapping != null) TapPad(s) else { Timeline(s, zoom, { time.value }, Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(high * .3f)); Tools(s, zoom) } }
+                if (!typing) Transport(s, time) { full = true }
+                if (!short && !typing) { if (s.tapping != null) TapPad(s) else { Timeline(s, zoom, { time.value }, Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(high * .3f)); Tools(s, zoom) } }
             }
             val side = if (short) Modifier.weight(1f) else Modifier.width((this@BoxWithConstraints.maxWidth * .34f).coerceIn(330.dp, 440.dp))
             if (short || s.tab.isNotEmpty()) Column(side.fillMaxHeight()) {
                 if (short && s.tapping != null) TapPad(s) else if (s.tab.isNotEmpty()) Panel(s, time, Modifier.fillMaxSize())
                 else { Timeline(s, zoom, { time.value }, Modifier.fillMaxWidth().weight(1f).padding(8.dp)); Tools(s, zoom) }
             }
-            Tabs(s, true, low = short)
+            if (!typing) Tabs(s, true, low = short)
         }
         if (!dock) Step(s, Modifier.align(if (wide) Alignment.TopStart else Alignment.TopCenter).padding(top = 58.dp, start = 12.dp, end = 12.dp).fillMaxWidth(if (wide) .45f else 1f), over = true)
     }

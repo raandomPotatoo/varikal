@@ -58,21 +58,26 @@ fun Words(s: Studio, time: State<Double>) {
 
 @Composable
 private fun AddWords(s: Studio) {
-    val p = s.project; var partial by remember { mutableStateOf(false) }; var first by remember { mutableStateOf(s.prefs.getBoolean("first", true)) }
+    val p = s.project; var partial by remember { mutableStateOf(false) }; var first by remember { mutableStateOf(s.prefs.getBoolean("first", false)) }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(s::readLyrics) }
-    Head("Song language"); Segments(LANGUAGES, p.language) { s.language(it) }
     Head("If you have the lyrics")
-    Note("Paste them in English letters or the original script. Each line becomes a caption.")
-    Field(p.lyrics, "Lyrics", hint = "Njan ninne kandu\nഞാൻ നിന്നെ കണ്ടു", lines = 5) { s.lyrics(it) }
+    Field(p.lyrics, "Lyrics", hint = "Type or paste the lyrics here, in English letters or the original script. Each line becomes a caption.", lines = 5) { s.lyrics(it) }
+    val c = LocalContext.current; val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Press("Paste", Modifier.weight(1f), "copy", tip = "Puts in the text you copied elsewhere") { focus.clearFocus()
+            val text = c.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(c)?.toString().orEmpty()
+            if (text.isBlank()) s.say("There is nothing to paste. Copy the lyrics in another app first.") else s.lyrics(if (p.lyrics.isBlank()) text else p.lyrics.trimEnd() + "\n" + text) }
+        Press("Clear", Modifier.weight(1f), "trash", enabled = p.lyrics.isNotEmpty(), tip = "Empties the box. Undo brings the words back.") { focus.clearFocus(); s.lyrics("") } }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Press("Open a file", Modifier.weight(1f), "open", tip = "A text, .srt or .lrc file") { open.launch(arrayOf("*/*")) }
         Press("English letters", Modifier.weight(1f), "text", enabled = p.lyrics.any { Romanizer.scriptOf(it.toString()) != null }, tip = "Change Malayalam, Tamil or Hindi script to English letters. The words stay the same; nothing is translated.") { s.english() } }
+    Text("Song language", fontSize = 14.sp); Segments(LANGUAGES, p.language) { s.language(it) }
     Tick("Only part of the song is sung", partial, tip = "Leaves out lines that are not sung instead of squeezing them all in") { partial = it }
     Press("Time these lyrics", Modifier.fillMaxWidth(), "sync", main = true, enabled = p.lyrics.isNotBlank() && !s.busy, tip = "Find the moment each pasted word is sung") { s.align(partial, first) }
     Press("Tap along instead", Modifier.fillMaxWidth(), "tap", enabled = p.lyrics.isNotBlank() && !s.busy, tip = "Spreads the lyrics over the song without listening, so you can tap the timing yourself") { s.spread() }
     Head("If you do not"); Note("Listen to the singing and write down what is heard. Expect to correct some words, more so in Malayalam and Tamil.")
     Press("Write down the lyrics", Modifier.fillMaxWidth(), "ear", main = true, enabled = !s.busy) { s.transcribe(first) }
     Head("Options")
-    Tick("Separate the voice first", first, tip = "Slower, and usually better when the music is loud. It needs a second download.") { first = it; s.prefs.edit().putBoolean("first", it).apply() }
+    Tick("Separate the voice first", first, tip = "Turn this on if the words or times come out wrong because the music is loud. It is much slower and needs a second download.") { first = it; s.prefs.edit().putBoolean("first", it).apply() }
     Pick("Captions", linkedMapOf("short" to "Short, up to 3 words", "medium" to "Medium, up to 6 words", "lines" to "Whole lines"), s.captionSize) { s.captionSize(it) }
 }
 

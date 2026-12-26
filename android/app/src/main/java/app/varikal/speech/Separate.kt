@@ -22,7 +22,9 @@ object Separate {
 
     class Demucs(model: File) : Lift, AutoCloseable {
         private val env = OrtEnvironment.getEnvironment()
-        private val session = env.createSession(model.path, OrtSession.SessionOptions().apply { addConfigEntry("mlas.disable_kleidiai", "1"); setIntraOpNumThreads(max(2, min(4, Runtime.getRuntime().availableProcessors() / 2))); setMemoryPatternOptimization(false) })
+        // The optimiser would unfold this file into 6 GB of tables, and no phone survives that. As it is, it needs about 1 GB and gives the same sound.
+        private val session = env.createSession(model.path, OrtSession.SessionOptions().apply { addConfigEntry("mlas.disable_kleidiai", "1"); setIntraOpNumThreads(max(2, min(4, Runtime.getRuntime().availableProcessors() / 2)))
+            setMemoryPatternOptimization(false); setCPUArenaAllocator(false); setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT) })
         override fun voice(x: Array<FloatArray>): Array<FloatArray> {
             val b = FloatBuffer.allocate(2 * N); b.put(x[0]).put(x[1]); b.flip()
             OnnxTensor.createTensor(env, b, longArrayOf(1, 2, N.toLong())).use { t -> session.run(mapOf("mix" to t), setOf("stems")).use { r ->
@@ -41,6 +43,7 @@ object Separate {
         PcmWriter(singer, false).use { v -> PcmWriter(music, false).use { m ->
             fun put(x: Array<FloatArray>, n: Int) { val y = back.write(x, n); if (y[0].isNotEmpty()) {
                 val s = song.all(v.frames, y[0].size); v.write(y); for (c in 0..1) for (i in y[c].indices) s[c][i] -= y[c][i]; m.write(s) } }
+            step(0.0)
             for (k in 0 until parts) {
                 if (stop()) throw InterruptedException()
                 val x = down(song, k.toLong() * hop, N)

@@ -103,7 +103,7 @@ fun Help(s: Studio) {
             if (open == null) { Note("Each guide can be tried on a short practice song, so you see and hear what every step does.")
                 for ((group, all) in GUIDES.entries.groupBy { it.value.group }) { Head(group); for ((name, g) in all) Row(Modifier.raised(18.dp, 5.dp, look.cardTop, look.cardBottom).fillMaxWidth().clickable { s.help = name }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(name, fontWeight = FontWeight.Bold); Note(g.about) }; Icon("go", 18.dp, look.muted) } } }
             else { Note(open.about); Card(Modifier.fillMaxWidth()) { Text("See it on the practice song", fontWeight = FontWeight.Bold); Segments(LANGUAGES, lang) { lang = it; s.prefs.edit().putString("practice", it).apply() }
-                    Press("Show me step by step", Modifier.fillMaxWidth(), "play", main = true) { val name = s.help; if (s.folder != null) s.close(); s.practice(lang, !open.empty); s.guide = name to 0; s.tab = open.steps[0].tab } }
+                    Press("Show me step by step", Modifier.fillMaxWidth(), "play", main = true) { val name = s.help; if (s.folder != null) s.close(); s.practice(lang, !open.empty); if (s.folder != null) { s.guide = name to 0; s.tab = open.steps[0].tab } } }
                 open.steps.forEachIndexed { i, x -> Row(Modifier.padding(vertical = 4.dp)) { Box(Modifier.raised(15.dp, 3.dp).size(30.dp), Alignment.Center) { Text("${i + 1}", color = look.accent, fontWeight = FontWeight.Bold, fontSize = 14.sp) }; Column(Modifier.padding(start = 14.dp, top = 4.dp)) { Text(x.title, fontWeight = FontWeight.Bold); Note(x.text) } } } }
         } }
     }

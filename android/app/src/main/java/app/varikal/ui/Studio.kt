@@ -82,8 +82,9 @@ class Studio(app: Application) : AndroidViewModel(app) {
     // --- the project
     var folder: File? = null; private set
     var name by mutableStateOf("")
-    var project = Project(); private set
-    var info: Info? = null; private set
+    /** Whatever reads this on screen is drawn again when it changes. */
+    var project = Project(); get() { rev; return field } private set
+    var info: Info? = null; get() { rev; return field } private set
     var rev by mutableIntStateOf(0); private set            // goes up with every change; screens read it to stay true
     var selected by mutableStateOf<Set<String>>(emptySet())
     var word by mutableIntStateOf(-1)
@@ -210,9 +211,10 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     /** Makes one change that can be undone. Changes with the same [key] in quick succession become one. */
     fun edit(label: String, key: String = "", change: (Project) -> Unit) {
-        val before = project.toJson()
+        val old = project; val before = old.toJson()
+        project = Project.fromJson(before)              // a new one every time: a screen only draws again what is not the same object
         change(project)
-        if (project.toJson() == before) return
+        if (project.toJson() == before) { project = old; return }
         val now = System.currentTimeMillis(); val last = past.lastOrNull()
         if (key.isNotEmpty() && last != null && last.key == key && now - last.at < 1500) last.at = now
         else remember(Past(label, before, key, now))
@@ -301,18 +303,18 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     fun style(values: Map<String, Any>, label: String = "Change style", whole: Boolean = false) {
         if (onlySelected && selected.isEmpty() && !whole) { say("Tap a caption in the timeline first, or choose All captions."); return }
-        val cues = if (whole) emptyList() else aim
+        val ids = if (whole) emptySet() else aim.map { it.id }.toSet()
         edit(label, "style" + values.keys.sorted()) { p ->
-            if (cues.isEmpty()) p.style = p.style.with(values)
+            if (ids.isEmpty()) p.style = p.style.with(values)
             else { val base = JSON.encodeToJsonElement(Style.serializer(), p.style).jsonObject
-                for (c in cues) c.style = JsonObject((c.style + values.mapValues { json(it.value) }).filter { (k, v) -> base[k] != v }) }
+                for (c in p.cues) if (c.id in ids) c.style = JsonObject((c.style + values.mapValues { json(it.value) }).filter { (k, v) -> base[k] != v }) }
         }
     }
     fun look(name: String) {
         val plain = JSON.encodeToJsonElement(Style.serializer(), Style()).jsonObject; val look = LOOKS.getValue(name)
         style(plain.filterKeys { it !in LOOK_KEEPS } + look, "Apply $name")
     }
-    fun matchOthers() = edit("Match the other captions") { for (c in chosen) c.style = JsonObject(emptyMap()) }
+    fun matchOthers() = edit("Match the other captions") { p -> for (c in p.cues) if (c.id in selected) c.style = JsonObject(emptyMap()) }
 
     fun text(id: String, text: String) { if (text.isNotBlank()) edit("Edit words") { p -> p.cue(id)?.let { if (it.text != text.trim()) { it.setText(text); it.edited = true } } } }
 
@@ -514,7 +516,10 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     /** The singer's files for every file in the sung lane, made now where they are missing. */
     private fun split(p: Project, w: Work, to: Double): Map<String, String> {
-        val f = folder ?: throw MediaProblem("Open a project first."); val lane = p.sounds.filter { it.track == p.sungTrack }.map { p.fileOf(it) }.distinct()
+        val f = folder ?: throw MediaProblem("Open a project first.")
+        val memory = android.app.ActivityManager.MemoryInfo().also { context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }
+        if (memory.totalMem < 3_400_000_000) throw MediaProblem("Taking singer and music apart needs a phone with at least 4 GB of memory. The rest of Varikal works without it.")
+        val lane = p.sounds.filter { it.track == p.sungTrack }.map { p.fileOf(it) }.distinct()
         val out = HashMap<String, String>()
         lane.forEachIndexed { k, path ->
             val (singer, _) = halves(f, path); out[path] = singer.path
@@ -592,7 +597,8 @@ class Studio(app: Application) : AndroidViewModel(app) {
     }
 
     // --- practice
-    fun practice(language: String, captions: Boolean = true) {
+    fun practice(language: String, captions: Boolean = true) = try { rehearse(language, captions) } catch (e: Exception) { trouble = plain(e) }
+    private fun rehearse(language: String, captions: Boolean) {
         val f = File(store.root, "example-$language"); f.deleteRecursively(); f.mkdirs(); store.rename(f, "Practice: ${LANGUAGES[language]}")
         for ((a, b) in listOf("$language.mp4" to "Practice song.mp4", "music.m4a" to "Practice music.m4a")) context.assets.open("example/$a").use { i -> File(f, b).outputStream().use { i.copyTo(it) } }
         val p = fresh(File(f, "Practice song.mp4"), language); if (captions) p.cues = practiceCues(language).toMutableList()
