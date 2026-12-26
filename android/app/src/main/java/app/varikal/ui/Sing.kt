@@ -123,7 +123,7 @@ fun Sing(s: Studio) {
         val lead = place(m.began); val ok = keep && long > .3 && stopAt - start > .3
         if (ok) { s.addVoice(f, lead, min(long, stopAt - lead + .3), muteOld && music != "original", polish, muteTakes); taken = true } else f.delete()
         if (camera?.filming == true) camera.cut(null, ok) { t -> ContextCompat.getMainExecutor(c).execute { if (t != null) { s.addCamera(t.file, place(t.began), start, stopAt); s.say("Your voice and the video are in the timeline.") } } }
-        else if (ok) s.say("Your voice is in the timeline.")
+        else if (ok) s.say("Your voice is in the timeline."); if (keep && m.failed) s.say("The microphone stopped early. Another app may have taken it, or the phone is full.")
     }
     fun begin() {
         if (mic == null) { if (!hear) ask.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) else s.say("The microphone could not be opened. Another app may be using it."); return }
@@ -133,7 +133,7 @@ fun Sing(s: Studio) {
     LaunchedEffect(state) {
         if (state == "count") {
             val f = s.store.free(s.folder!!, "Voice", "wav"); val film = camera?.let { s.store.free(s.folder!!, "Camera", "mp4") }
-            for (k in 3 downTo 1) { count = k; if (k == 1) { file = f; mic!!.keep(f); if (film != null) camera!!.film(film, null) { ok -> if (!ok) s.say("The camera could not film, so only your voice is recorded.") } }; delay(900) }
+            for (k in 3 downTo 1) { count = k; if (k == 1) { file = f; try { mic!!.keep(f) } catch (_: Exception) { state = ""; s.say("The recording could not start. Is the headset still connected, and is there free space?"); return@LaunchedEffect }; if (film != null) camera!!.film(film, null) { ok -> if (!ok) s.say("The camera could not film, so only your voice is recorded.") } }; delay(900) }
             s.player.seek(start); s.player.play(); state = "on"          // which starts this effect anew
         } else if (state == "on") {
             // The player forgets its clock when the song ends, so the moment is noted while it plays.

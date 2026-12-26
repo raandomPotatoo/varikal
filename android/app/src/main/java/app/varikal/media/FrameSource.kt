@@ -70,10 +70,11 @@ class VideoSource(private val path: String) : FrameSource {
     private var waiting = -1; private var waitingAt = 0L            // a decoded frame whose time has not come
     private val first: Long
     private var fresh = true
+    private var worked = false            // has shown a picture before
     private var given = false; private var answered = false          // what this decoder has been fed, and whether anything came out
 
     init {
-        x.setDataSource(path)
+        try { x.setDataSource(path) } catch (e: java.io.IOException) { x.release(); surface.release(); st.release(); ear.quitSafely(); throw MediaProblem("${path.substringAfterLast('/')} could not be opened. It may have been moved or deleted.", e) }
         val t = x.track("video"); val f = x.getTrackFormat(t); x.selectTrack(t)
         rotation = f.int(MediaFormat.KEY_ROTATION); f.setInteger(MediaFormat.KEY_ROTATION, 0)
         first = x.sampleTime.coerceAtLeast(0)
@@ -97,7 +98,11 @@ class VideoSource(private val path: String) : FrameSource {
     /** Some phones have a fast decoder that chokes on some videos. Their plain one is slower and dependable. */
     private fun slower() {
         if (plain) throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.")
-        plain = true; SLOW += format.mime
+        plain = true; SLOW += format.mime; again()
+    }
+
+    /** A new decoder in place of the old one, which has stopped or which the phone has taken away. */
+    private fun again() {
         codec.release()
         codec = try { start() } catch (e: Exception) { throw MediaProblem("This phone cannot play the picture in ${path.substringAfterLast('/')}.", e) }
         waiting = -1; waitingAt = 0; fed = false; over = false; shown = Long.MIN_VALUE; fresh = false
@@ -118,9 +123,12 @@ class VideoSource(private val path: String) : FrameSource {
 
     override fun at(seconds: Double): Boolean {
         val done = try { reach(seconds) } catch (_: IllegalStateException) { false }
-        if (done || (over && shown != Long.MIN_VALUE)) return true
+        if (done || (over && shown != Long.MIN_VALUE)) { worked = true; return true }
+        val us = (seconds * 1e6).toLong() + first
+        // One that has worked is not at fault: the phone was busy, or gave the decoder to another app meanwhile.
+        if (worked) { again(); x.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); if (try { reach(seconds) } catch (_: IllegalStateException) { false }) return true }
         if (plain) throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.")
-        slower(); x.seekTo((seconds * 1e6).toLong() + first, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        slower(); x.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         return try { reach(seconds) } catch (e: IllegalStateException) { throw MediaProblem("This phone could not play the picture in ${path.substringAfterLast('/')}.", e) }
     }
 
@@ -130,7 +138,7 @@ class VideoSource(private val path: String) : FrameSource {
         if (over) return shown != Long.MIN_VALUE
         var hold = waiting; var holdAt = waitingAt; waiting = -1
         if (hold >= 0 && holdAt > want && shown != Long.MIN_VALUE) { waiting = hold; return true }
-        var until = System.nanoTime() + 4_000_000_000
+        val patience = if (plain) 10_000_000_000 else 4_000_000_000; var until = System.nanoTime() + patience
         while (System.nanoTime() < until) {
             if (!fed) {
                 val i = codec.dequeueInputBuffer(0)
@@ -143,7 +151,7 @@ class VideoSource(private val path: String) : FrameSource {
             val o = codec.dequeueOutputBuffer(info, 4000)
             if (o >= 0 || o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) answered = true
             if (o < 0) continue
-            until = System.nanoTime() + 4_000_000_000      // slow is fine; only a decoder that says nothing is given up
+            until = System.nanoTime() + patience      // slow is fine; only a decoder that says nothing is given up
             val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             if (end && info.size == 0) { codec.releaseOutputBuffer(o, false); over = true; if (hold >= 0) show(hold, holdAt); return shown != Long.MIN_VALUE }
             // Of two neighbours, the later one is shown only once its time has come.

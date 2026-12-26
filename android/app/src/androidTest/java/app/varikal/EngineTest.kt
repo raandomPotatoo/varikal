@@ -55,6 +55,26 @@ class EngineTest {
         assertTrue("a second apart is not the same", off(later, at(1.0)) > 1); s.close(); gl.close()
     }
 
+    /** Turning the phone or leaving the app can take the place on screen away before its turn. The picture must come back with the next one. */
+    @Test fun previewOutlivesItsPlaceOnScreen() {
+        val told = java.util.Collections.synchronizedList(ArrayList<String?>()); val v = Screen(painter, Player()); v.troubled = { told += it }; v.show(project())
+        fun picture() { val got = java.util.concurrent.ArrayBlockingQueue<Bitmap>(1); v.picture(project(), 3.0, 180, 320) { got.offer(it) }; val b = got.poll(60, java.util.concurrent.TimeUnit.SECONDS); assertNotNull("no picture, $told", b); keep(b!!, "again") }
+        picture()
+        val t = android.graphics.SurfaceTexture(0); val gone = android.view.Surface(t); gone.release(); t.release(); v.surface(gone); picture()
+        val left = android.graphics.SurfaceTexture(0); val torn = android.view.Surface(left); left.release(); v.surface(torn); v.refresh(); picture(); torn.release()      // taken away from the other side
+        v.show(project().also { it.shots[0].path = "/nowhere/gone.mp4" }); v.surface(null); picture()
+        v.close()
+    }
+
+    /** Jumping about in long videos of other kinds. Put them in the test folder as jump-*.mp4; without any there is nothing to do. */
+    @Test fun jumpsInLongVideos() {
+        for (f in dir.listFiles { f -> f.name.startsWith("jump-") }.orEmpty().sorted()) {
+            val gl = Gl(); val v = VideoSource(f.path); val end = Probe.info(f.path).duration
+            try { for (t in listOf(0.0, 4.0, 5.2, 60.0, 60.04, 61.0, 7.0, end / 2, end - .02, 1.0)) { val t0 = System.nanoTime(); val ok = v.at(t); Log.i("VK", "${f.name} at $t: $ok after ${(System.nanoTime() - t0) / 1_000_000} ms"); assertTrue("${f.name} at $t", ok) }
+            } catch (e: MediaProblem) { throw AssertionError("${f.name}: ${e.message}", e) } finally { v.close(); gl.close() }
+        }
+    }
+
     /** Opening a video part of the way in once lost its headers now and then, and the picture stayed black. */
     @Test fun opensPartWay() {
         val p = project()

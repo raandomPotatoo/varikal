@@ -55,6 +55,18 @@ class HandsTest {
         fun press(t: String) { rule.onNodeWithText(t).performSemanticsAction(SemanticsActions.OnClick); beat() }
         press("Clear"); assertEquals("", box().typed()); press("Paste"); assertEquals("ഞാൻ നിന്നെ കണ്ടു\nരണ്ടാം വരി", box().typed()) }
 
+    /** The keyboard takes half of the screen. On no kind of screen may the box being typed in go away with it. */
+    private fun keyboard(size: String) { RuntimeEnvironment.setQualifiers("+$size"); val s = studio(false); show(s); tab(s, "Words"); box().performSemanticsAction(SemanticsActions.RequestFocus); beat()
+        val v = rule.activity.window.decorView; val high = v.height
+        fun ime(px: Int) { rule.runOnUiThread { androidx.core.view.ViewCompat.dispatchApplyWindowInsets(v, androidx.core.view.WindowInsetsCompat.Builder().setInsets(androidx.core.view.WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.of(0, 0, 0, px)).setVisible(androidx.core.view.WindowInsetsCompat.Type.ime(), px > 0).build()) }; beat() }
+        ime(high * 45 / 100); box().performTextInput("mazha "); beat(); box().performTextInput("peyyunnu"); beat(); assertEquals("mazha peyyunnu", box().typed()); box().assertIsFocused()
+        val b = box().fetchSemanticsNode().boundsInRoot; assertTrue("$size: only ${b.height} of the box shows, $b", b.height >= 24 && b.top < high * 55 / 100); ime(0); assertEquals("mazha peyyunnu", box().typed()) }
+    @Test fun typingOnAPhone() = keyboard("w411dp-h891dp-port-mdpi")
+    @Test fun typingOnASmallPhone() = keyboard("w320dp-h568dp-port-mdpi")
+    @Test fun typingOnAFoldable() = keyboard("w673dp-h841dp-port-mdpi")
+    @Test fun typingOnATablet() = keyboard("w1280dp-h800dp-land-mdpi")
+    @Test fun typingSideways() = keyboard("w891dp-h411dp-land-mdpi")
+
     /** An edit has to reach the screen from wherever it is made. */
     @Test fun wordsAndTimesCanBeCorrected() { val s = studio(); show(s); val c = s.project.cues[1]; rule.runOnUiThread { s.select(setOf(c.id)); s.tab = "Words" }; beat()
         val start = rule.onAllNodes(hasSetTextAction() and hasContentDescription("Start")); start[0].performSemanticsAction(SemanticsActions.SetText) { it(androidx.compose.ui.text.AnnotatedString("5.1")) }; beat()

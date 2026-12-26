@@ -126,6 +126,7 @@ fun Preview(s: Studio, time: State<Double>, modifier: Modifier, bare: Boolean = 
         Box((if (bare) fit else fit.raised(14.dp, 5.dp, Color.Black, Color.Black)).semantics { contentDescription = "The video. " + s.project.cuesAt(time.value).joinToString { it.text } }) {
             AndroidEmbeddedExternalSurface(Modifier.fillMaxSize(), isOpaque = true) { onSurface { surface, _, _ -> s.view.surface(surface); surface.onChanged { _, _ -> s.view.refresh() }; surface.onDestroyed { s.view.surface(null) } } }
             if (s.project.shots.isEmpty() && s.project.cues.isEmpty()) Text("A song without a picture.\nAdd a photo or video under Clips.", Modifier.align(Alignment.Center).padding(16.dp), color = Color.White, textAlign = TextAlign.Center)
+            if (s.project.shots.isNotEmpty()) s.unseen?.let { Text(it, Modifier.align(Alignment.Center).padding(12.dp), color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center) }
             Canvas(Modifier.fillMaxSize().pointerInput(s.folder, painter) {
                 // The words can be moved right in the picture. Two fingers change their size.
                 var lastTap = 0L

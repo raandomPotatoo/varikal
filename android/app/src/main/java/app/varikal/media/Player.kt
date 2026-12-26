@@ -74,11 +74,12 @@ class Player {
         @Volatile private var began = 0L
         @Volatile private var written = 0L
         private val stamp = AudioTimestamp()
-        val track: AudioTrack? = if (from.pcm == null) null else AudioTrack.Builder()
+        val track: AudioTrack? = if (from.pcm == null) null else try { AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
             .setBufferSizeInBytes(max(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT), RATE / 8 * 8))
-            .build().also { it.setVolume(volume); device?.let { d -> it.preferredDevice = d } }
+            .build().also { it.setVolume(volume); device?.let { d -> it.preferredDevice = d } } }
+            catch (_: UnsupportedOperationException) { null }          // the phone has no room for more sound: the picture still plays
         private val first = (start / rate * RATE).toInt()
 
         /** Frames heard since the start. */
@@ -108,7 +109,7 @@ class Player {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val end = (from.length / rate * RATE).toInt()
             val block = Array(2) { FloatArray(1024) }; val both = FloatArray(2048)
-            began = System.nanoTime(); track?.play()
+            began = System.nanoTime(); try { track?.play() } catch (_: IllegalStateException) { going = false; synchronized(this@Player) { if (run === this) { run = null; rest = start } }; track?.release(); ended(); return }
             var at = first
             while (going) {
                 val stop = loop?.let { min(end, (it.endInclusive / rate * RATE).toInt()) } ?: end

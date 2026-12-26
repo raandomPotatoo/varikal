@@ -15,8 +15,9 @@ class Screen(private var painter: CaptionPainter, private val player: Player) {
     @Volatile private var project: Project? = null
     @Volatile var frame: Frame? = null           // a shape being tried out
     @Volatile private var still = false
-    @Volatile var problem: String? = null
-        private set
+    /** Told on the drawing thread when the picture cannot be shown, and with null when it can again. */
+    @Volatile var troubled: (String?) -> Unit = {}
+    private var problem: String? = null; private var slips = 0
     private val jobs = LinkedBlockingQueue<() -> Unit>()
     private var gl: Gl? = null; private var stage: Stage? = null; private var window: EGLSurface? = null
     @Volatile private var going = true
@@ -26,10 +27,16 @@ class Screen(private var painter: CaptionPainter, private val player: Player) {
             gl = Gl(); stage = Stage(painter)
             while (going) {
                 val job = if (player.playing && window != null) jobs.poll() else jobs.poll(200, TimeUnit.MILLISECONDS)
-                if (job != null) { job(); while (true) (jobs.poll() ?: break)() }
-                if (window != null && (player.playing || still)) { still = false; draw() }
+                // One thing that goes wrong must not end this thread, or the picture would stay black until the app is started again.
+                try {
+                    if (job != null) { job(); while (true) (jobs.poll() ?: break)() }
+                    if (window != null && (player.playing || still)) { still = false; draw(); slips = 0 }
+                } catch (e: Exception) {
+                    android.util.Log.w("Varikal", "picture", e); stage?.forget()
+                    if (slips++ < 3) { still = true; Thread.sleep(300) } else { problem = "The picture could not be shown."; troubled(problem) }
+                }
             }
-        } catch (e: MediaProblem) { problem = e.message
+        } catch (e: MediaProblem) { troubled(e.message)
         } finally { stage?.close(); window?.let { gl?.drop(it) }; gl?.close() }
     }, "picture").apply { start() }
 
@@ -43,7 +50,7 @@ class Screen(private var painter: CaptionPainter, private val player: Player) {
 
     fun surface(s: Surface?) {
         val done = java.util.concurrent.CountDownLatch(1)
-        jobs.offer { window?.let { gl!!.drop(it) }; window = s?.let { gl!!.window(it) }; still = true; done.countDown() }
+        jobs.offer { window?.let { gl!!.drop(it) }; window = null; window = gl!!.windowOrNull(s); still = true; done.countDown() }
         done.await(1, TimeUnit.SECONDS)         // the system takes the old one away as soon as this returns
     }
 
@@ -55,7 +62,7 @@ class Screen(private var painter: CaptionPainter, private val player: Player) {
         g.use(w); val (wide, high) = g.size(w)
         if (wide < 2 || high < 2) return
         stage!!.draw(p, t, wide, high, frame = frame ?: p.frame, now = { at() }) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
-        problem = stage!!.problem
+        stage!!.problem.let { if (it != problem) { problem = it; troubled(it) } }; if (stage!!.hopes) still = true
         g.show(w)
         if (player.playing) stage!!.prepare(p, t)
     }

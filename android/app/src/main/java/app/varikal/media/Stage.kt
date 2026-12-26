@@ -36,25 +36,33 @@ class Stage(private val painter: CaptionPainter) {
     private var clock = 0L
     var problem: String? = null
         private set
-    private val broken = HashSet<String>()
+    /** What could not be shown: how often, when it is worth another try, and why. */
+    private class Fault(val times: Int, val again: Long, val why: String?)
+    private val broken = HashMap<String, Fault>()
+    /** Whether something that failed will be tried again. */
+    val hopes get() = problem != null && broken.values.any { it.times < TRIES }
+    private fun failed(path: String, e: MediaProblem) {
+        problem = e.message; broken[path] = Fault((broken[path]?.times ?: 0) + 1, System.nanoTime() + 1_000_000_000, e.message)
+        sources.entries.filter { it.value.path == path }.forEach { sources.remove(it.key); it.value.source.close() }
+    }
 
     private fun source(p: Project, s: Shot): Open? {
         val path = p.fileOf(s); clock++
-        if (path in broken) return null
+        broken[path]?.let { if (it.times >= TRIES || System.nanoTime() < it.again) { problem = it.why; return null } }
         sources[s.id]?.takeIf { it.path == path }?.let { it.last = clock; return it }
         // A clip that was cut from the one before it goes on in the same file, so its reader can go on too.
         val heir = sources.entries.firstOrNull { it.value.path == path && it.value.last < clock - 1 && abs(it.value.at - s.begin) < 0.3 }
         if (heir != null) { sources.remove(heir.key); sources[s.id] = heir.value.also { it.last = clock }; return heir.value }
         while (sources.size >= 3) { val old = sources.entries.minBy { it.value.last }; sources.remove(old.key); old.value.source.close() }
         return try { Open(if (Probe.info(path).image) StillSource(path) else VideoSource(path), path).also { sources[s.id] = it; it.last = clock } }
-        catch (e: MediaProblem) { broken += path; problem = e.message; null }
+        catch (e: MediaProblem) { failed(path, e); null }
     }
 
     /** Opens the next clip a little before it is needed. */
     fun prepare(p: Project, t: Double) {
         val next = p.shots.firstOrNull { it.offset > t && it.offset - t < 1.2 } ?: return
         if (next.id in sources || p.shotAt(t)?.let { p.fileOf(it) == p.fileOf(next) && abs(it.end - next.begin) < 0.05 } == true) return
-        source(p, next)?.let { it.source.at(next.begin); it.at = next.begin }
+        source(p, next)?.let { try { it.source.at(next.begin); it.at = next.begin } catch (e: MediaProblem) { failed(it.path, e) } }
     }
 
     fun forget() { sources.values.forEach { it.source.close() }; sources.clear(); broken.clear(); problem = null }
@@ -64,10 +72,10 @@ class Stage(private val painter: CaptionPainter) {
 
     /** Draws the project at [t]. [out] makes the target ready, whose size is [w] by [h]. */
     fun draw(p: Project, t: Double, w: Int, h: Int, captions: Boolean = true, frame: Frame = p.frame, now: () -> Double = { t }, out: () -> Unit) {
-        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_BLEND); problem = null
         val s = p.shotAt(t)
         val b = canvas(w, h, base).also { base = it }
-        val from = s?.let { one -> source(p, one)?.takeIf { val at = one.source(t).coerceIn(one.begin, max(one.begin, one.end - 0.001)); it.at = at; try { it.source.at(at) } catch (e: MediaProblem) { broken += it.path; problem = e.message; false } } }
+        val from = s?.let { one -> source(p, one)?.takeIf { val at = one.source(t).coerceIn(one.begin, max(one.begin, one.end - 0.001)); it.at = at; try { it.source.at(at).also { ok -> if (ok) broken.remove(it.path) } } catch (e: MediaProblem) { failed(it.path, e); false } } }
         if (from != null) shot(from.source, s, Probe.info(from.path).let { it.width to it.height }, frame, b, s.level(t).toFloat())
         else { b.aim(); GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT) }
         out(); GLES30.glViewport(0, 0, w, h)
@@ -168,6 +176,7 @@ class Stage(private val painter: CaptionPainter) {
     fun close() { forget(); base?.close(); small.forEach { it?.close() }; sheet?.recycle() }
 
     private companion object {
+        const val TRIES = 3
         val UPSIDE = FloatArray(16).also { Matrix.setIdentityM(it, 0); Matrix.translateM(it, 0, 0f, 1f, 0f); Matrix.scaleM(it, 0, 1f, -1f, 1f) }
         const val COPY = "uniform float light; void main(){ vec4 c=texture(pic,at); ink=vec4(c.rgb*light,c.a); }"
         const val SOFT = "uniform vec2 step; uniform float light; void main(){ vec3 s=vec3(0.); float n=0.; for(int x=-3;x<=3;x++) for(int y=-3;y<=3;y++){ float w=exp(-float(x*x+y*y)/6.); s+=w*texture(pic,at+vec2(x,y)*step).rgb; n+=w; } ink=vec4(s/n*light,1.); }"

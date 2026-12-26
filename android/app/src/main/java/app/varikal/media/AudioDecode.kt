@@ -20,6 +20,8 @@ import kotlin.math.sin
 /** Turns any file's sound into plain stereo at one rate, once, and keeps it. */
 class Decoder(private val folder: File) {
     private val open = HashMap<String, FilePcm>()
+    /** Hears how far any reading is, whoever asked for it. */
+    @Volatile var watch: (Double) -> Unit = {}
 
     private fun place(path: String): File {
         val f = File(path)
@@ -34,7 +36,7 @@ class Decoder(private val folder: File) {
     fun get(path: String, step: (Double) -> Unit = {}): FilePcm? {
         ready(path)?.let { return it }
         if (Probe.infoOrNull(path)?.hasAudio != true) return null
-        return decode(path, place(path), step).also { open[path] = it }
+        return decode(path, place(path)) { step(it); watch(it) }.also { open[path] = it }
     }
 
     @Synchronized fun forget() = open.clear()

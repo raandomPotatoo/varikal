@@ -6,7 +6,7 @@ Google changes its forms now and then; where they differ from this page, follow 
 ## 1. Make your upload key, once
 
 Only you should ever have this file and its password. Keep a copy somewhere safe, and never put it on GitHub.
-Install a [JDK](https://adoptium.net/), open a terminal in the folder with `Varikal-1.0.0-unsigned.aab`, and run:
+Install a [JDK](https://adoptium.net/), open a terminal in the folder with `Varikal-1.0.1-unsigned.aab`, and run:
 
 ```bash
 keytool -genkeypair -v -keystore varikal-upload.jks -alias varikal -keyalg RSA -keysize 4096 -validity 10000
@@ -15,10 +15,10 @@ keytool -genkeypair -v -keystore varikal-upload.jks -alias varikal -keyalg RSA -
 ## 2. Sign the app
 
 ```bash
-jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore varikal-upload.jks -signedjar Varikal-1.0.0.aab Varikal-1.0.0-unsigned.aab varikal
+jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore varikal-upload.jks -signedjar Varikal-1.0.1.aab Varikal-1.0.1-unsigned.aab varikal
 ```
 
-`Varikal-1.0.0.aab` is what you upload. Let Google manage the app signing key when it offers to.
+`Varikal-1.0.1.aab` is what you upload. Let Google manage the app signing key when it offers to.
 
 If you build it yourself instead, make `android/keystore.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`, and run
 `./gradlew bundleRelease`. That file is ignored by git.

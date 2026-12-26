@@ -41,5 +41,5 @@ class MainActivity : ComponentActivity() {
         if (uri?.scheme == "content") studio.shared = uri
     }
 
-    override fun onStop() { super.onStop(); studio.player.pause(); studio.flush() }
+    override fun onStop() { super.onStop(); studio.away() }
 }

@@ -34,6 +34,8 @@ class Gl {
 
     fun window(s: Surface): EGLSurface = EGL14.eglCreateWindowSurface(display, config, s, intArrayOf(EGL14.EGL_NONE), 0)
         .also { if (it == EGL14.EGL_NO_SURFACE) throw MediaProblem("The picture could not be shown.") }
+    /** The same for a place on screen, which may be gone again by the time it is its turn. Null then; the next one comes with its own call. */
+    fun windowOrNull(s: Surface?): EGLSurface? = if (s == null || !s.isValid) null else try { window(s) } catch (_: MediaProblem) { null } catch (_: IllegalArgumentException) { null }
     fun use(s: EGLSurface?) = EGL14.eglMakeCurrent(display, s ?: idle, s ?: idle, context)
     fun show(s: EGLSurface, nanos: Long = -1): Boolean { if (nanos >= 0) EGLExt.eglPresentationTimeANDROID(display, s, nanos); return EGL14.eglSwapBuffers(display, s) }
     fun drop(s: EGLSurface) { use(null); EGL14.eglDestroySurface(display, s) }

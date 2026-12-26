@@ -45,6 +45,15 @@ class Microphone(context: Context, device: AudioDeviceInfo?) : Thread("microphon
     override fun run() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         if (!works) return
+        try { listenOn() } catch (e: Exception) { android.util.Log.w("Varikal", "microphone", e); failed = true }       // taken by another app, or the storage is full
+        try { record.stop() } catch (_: IllegalStateException) {}
+        record.release()
+    }
+
+    /** Set when the microphone stopped by itself. */
+    @Volatile var failed = false; private set
+
+    private fun listenOn() {
         record.startRecording()
         val block = ShortArray(960); val out = ByteBuffer.allocate(1920).order(ByteOrder.LITTLE_ENDIAN); val stamp = AudioTimestamp(); var read = 0L; val calm = ByteArray(9600); var next = 0L
         while (going) {
@@ -65,8 +74,6 @@ class Microphone(context: Context, device: AudioDeviceInfo?) : Thread("microphon
                 else if (lost > 50_000_000) { var k = lost * RATE / 1_000_000_000 * 2; bytes += k; while (k > 0) { val m = min(k, calm.size.toLong()).toInt(); f.write(calm, 0, m); k -= m } }       // silence, so that the rest stays in time
                 out.clear(); for (i in 0 until n) out.putShort(block[i]); f.write(out.array(), 0, 2 * n); bytes += 2 * n } }
         }
-        try { record.stop() } catch (_: IllegalStateException) {}
-        record.release()
     }
 
     fun keep(to: File) = synchronized(lock) { bytes = 0; top = 0f; file = RandomAccessFile(to, "rw").apply { setLength(0); write(ByteArray(44)) } }
@@ -76,7 +83,7 @@ class Microphone(context: Context, device: AudioDeviceInfo?) : Thread("microphon
         val f = file ?: return 0.0; file = null
         val b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         b.put("RIFF".toByteArray()).putInt((36 + bytes).toInt()).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(RATE).putInt(RATE * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(bytes.toInt())
-        f.seek(0); f.write(b.array()); f.close()
+        try { f.use { it.seek(0); it.write(b.array()) } } catch (_: java.io.IOException) { return 0.0 }
         return bytes / 2.0 / RATE
     }
 

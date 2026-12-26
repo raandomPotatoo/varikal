@@ -81,12 +81,12 @@ class PcLink(code: String, private val say: (Event) -> Unit) {
     }
     private fun post(path: String, body: ByteArray) = post(path, body.size.toLong(), body.inputStream())
     private fun tell(kind: String, more: Map<String, Any> = emptyMap()) = post("say", buildJsonObject { put("kind", kind); for ((k, v) in more) if (v is Number) put(k, v) else put(k, "$v") }.toString().toByteArray())
-    private fun lightly(what: () -> Unit) = Thread { try { what() } catch (_: IOException) {} }.start()
+    private fun lightly(what: () -> Unit) = Thread { try { what() } catch (_: Exception) {} }.start()        // no network, or an answer that makes no sense
 
     private fun clock() {
         for (i in 0 until 8) {           // the quickest answer has the truest time in it
             val a = System.nanoTime() / 1e9
-            try { val t = get("time")["now"]!!.jsonPrimitive.double; val b = System.nanoTime() / 1e9; if (b - a < best) { best = b - a; shift = t - (a + b) / 2 } } catch (_: IOException) {}
+            try { val t = get("time")["now"]!!.jsonPrimitive.double; val b = System.nanoTime() / 1e9; if (b - a < best) { best = b - a; shift = t - (a + b) / 2 } } catch (e: Exception) { if (e is InterruptedException) throw e }
             Thread.sleep(40)
         }
         best *= 1.5

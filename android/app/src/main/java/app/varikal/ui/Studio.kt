@@ -60,13 +60,15 @@ class Studio(app: Application) : AndroidViewModel(app) {
     val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     val store = Store(app)
     val models = Models(File(app.filesDir, "models"))
-    val decoder = Decoder(File(app.cacheDir, "sound"))
+    val decoder = Decoder(File(app.cacheDir, "sound")).also { it.watch = { v -> if (cooking >= 0 && (v - cooking > .02 || v < cooking)) cooking = v } }
     val kitchen = Kitchen(File(app.cacheDir, "kitchen")) { decoder.get(it) }
     val fontFolder = File(app.filesDir, "fonts").apply { mkdirs() }
     var fonts = Fonts(app.assets, fontFolder)
     val painter get() = CaptionPainter(fonts)
     val player = Player()
-    val view: Screen by lazy { Screen(painter, player).also { made = true } }
+    /** Why the picture cannot be shown, if it cannot. */
+    var unseen by mutableStateOf<String?>(null); private set
+    val view: Screen by lazy { Screen(painter, player).also { made = true; it.troubled = { t -> unseen = t } } }
     private var made = false
 
     // --- where we are
@@ -180,15 +182,21 @@ class Studio(app: Application) : AndroidViewModel(app) {
         if (info == null) trouble = "The video of this project is no longer there."
     }
 
+    /** Keeps a small picture of the project for the list. */
+    private fun portrait(f: File) {
+        if (info?.hasVideo == true && made) view.picture(copy(), min(player.position + .3, length / 2), 360, max(2, project.canvas(info).let { (w, h) -> 360 * h / max(1, w) }.coerceAtMost(640))) { b ->
+            try { val part = File(f, "picture.part"); part.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }; part.renameTo(File(f, "picture.jpg")) }          // the list never sees half a picture
+            catch (_: java.io.IOException) {}
+            viewModelScope.launch { refresh() }
+        }
+    }
+
     /** Leaves the project, with everything saved. */
     fun close() {
         player.pause(); tapping = null
         flush()
         val f = folder ?: return
-        if (info?.hasVideo == true && made) view.picture(copy(), min(player.position + .3, length / 2), 360, max(2, project.canvas(info).let { (w, h) -> 360 * h / max(1, w) }.coerceAtMost(640))) { b ->
-            try { File(f, "picture.jpg").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) } } catch (_: java.io.IOException) {}
-            viewModelScope.launch { refresh() }
-        }
+        portrait(f)
         folder = null; refresh()
     }
 
@@ -197,6 +205,8 @@ class Studio(app: Application) : AndroidViewModel(app) {
     private var saving: Job? = null
     private fun saveSoon() { saving?.cancel(); val f = folder ?: return; saving = viewModelScope.launch { delay(700); val j = project.toJson(); withContext(Dispatchers.IO) { write(f, j) } } }
     fun flush() { saving?.cancel(); folder?.let { write(it, project.toJson()) } }
+    /** The app is leaving the screen, and may not come back. */
+    fun away() { player.pause(); flush(); folder?.let { portrait(it) } }
     private fun write(f: File, j: String) = try { synchronized(store) { store.save(f, j) } } catch (_: java.io.IOException) { say("The project could not be saved. Is the phone full?") }
 
     fun copy(): Project = Project.fromJson(project.toJson())
@@ -288,7 +298,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
     var shaped by mutableIntStateOf(0); private set
     private val shaping = ConcurrentHashMap.newKeySet<String>()
     fun shape(path: String): FloatArray? = shapes[path] ?: run {
-        if (shaping.add(path)) viewModelScope.launch { try { withContext(Dispatchers.Default) { decoder.get(path)?.peaks() }?.let { shapes[path] = it; shaped++ } } catch (_: MediaProblem) {} }
+        if (shaping.add(path)) viewModelScope.launch { try { withContext(Dispatchers.Default) { decoder.get(path)?.peaks() }?.let { shapes[path] = it; shaped++ } } catch (e: Exception) { if (e is CancellationException) throw e } }
         null
     }
     fun fileLength(x: Piece): Double = Probe.infoOrNull(project.fileOf(x))?.let { if (it.image) 36_000.0 else it.duration } ?: x.end

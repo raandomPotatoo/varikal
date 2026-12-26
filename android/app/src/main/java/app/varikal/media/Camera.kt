@@ -38,6 +38,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private val thread = HandlerThread("camera").apply { start() }
     private val on = Handler(thread.looper)
     private lateinit var gl: Gl; private lateinit var stage: Stage
+    private val able get() = ::stage.isInitialized          // whether the phone's graphics could be started
     private var texture = 0; private var st: SurfaceTexture? = null
     private var window: EGLSurface? = null
     private var size = 1080 to 1920; private var turn = 0
@@ -51,7 +52,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     init { on.post { try { gl = Gl(); stage = Stage(app.varikal.render.CaptionPainter(app.varikal.render.Fonts(context.assets, File("")))) ; texture = Gl.texture(true) } catch (e: MediaProblem) { problem(e.message!!) } } }
 
-    fun screen(s: Surface?) { val done = java.util.concurrent.CountDownLatch(1); on.post { window?.let { gl.drop(it) }; window = s?.let { gl.window(it) }; done.countDown() }; done.await(1, java.util.concurrent.TimeUnit.SECONDS) }
+    fun screen(s: Surface?) { val done = java.util.concurrent.CountDownLatch(1); on.post { if (able) { window?.let { gl.drop(it) }; window = gl.windowOrNull(s) }; done.countDown() }; done.await(1, java.util.concurrent.TimeUnit.SECONDS) }
 
     /** Small pictures of what the camera sees, a few times a second, with [side] pixels on the longer side. */
     fun watch(side: Int = 300, use: ((ByteArray) -> Unit)?) { wide = side; peek = use }
@@ -87,7 +88,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private val pick = FloatArray(16)
     private fun frame(t: SurfaceTexture) {
-        if (t !== st) return
+        if (t !== st || !able) return
         gl.use(window); t.updateTexImage(); t.getTransformMatrix(pick)
         val seen = turned(pick, turn); val now = moment(t.timestamp)
         window?.let { w -> val (a, b) = gl.size(w); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); stage.plain(texture, true, seen, size, a, b); gl.show(w) }
@@ -121,7 +122,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
             val r = Reel(to, mp4, enc, surface, gl.window(surface), w, h, if (mic != null) Encoder.sound(192_000, mp4) else null)
             mic?.listen { x, n, at -> hear(r, x, n, at) }
             reel = r; started(true)
-        } catch (e: MediaProblem) { problem(e.message!!); started(false) }
+        } catch (e: Exception) { android.util.Log.w("Varikal", "filming", e); problem((e as? MediaProblem)?.message ?: "The phone could not start filming."); started(false) }
     } }
 
     private fun hear(r: Reel, x: ShortArray, n: Int, at: Long) {
@@ -151,5 +152,5 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     } }
 
     fun close() { stop(); if (filming) cut(null, false) {}; on.post { st = null         // frames still on their way are ignored
-        window?.let { gl.drop(it) }; small?.close(); stage.close(); gl.close(); thread.quitSafely() } }
+        if (able) { window?.let { gl.drop(it) }; small?.close(); stage.close(); gl.close() }; thread.quitSafely() } }
 }
